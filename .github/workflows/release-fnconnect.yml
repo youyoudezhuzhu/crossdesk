@@ -230,7 +230,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          find downloaded-artifacts -type f \( -name '*.fpk' -o -name '*.exe' -o -name '*.zip' -o -name '*.apk' -o -name 'fnconnect-bridge-linux-*' -o -name 'fn-connect-lab-client-linux-*' \) -exec cp {} release-assets/ \;
+          find downloaded-artifacts -type f \( \
+            -name 'crossdeskfnos-*.fpk' \
+            -o -name 'crossdesk-win-x64-*.exe' \
+            -o -name 'crossdesk-win-x64-portable-*.zip' \
+            -o -name 'crossdesk-android-arm64-debug-*.apk' \
+          \) -exec cp {} release-assets/ \;
           cd release-assets
           sha256sum * > SHA256SUMS.txt
           ls -lh
@@ -240,33 +245,20 @@ jobs:
         shell: bash
         run: |
           cat <<EOF > release-notes.md
-          # CrossDesk × FN Connect ${RELEASE_TAG}（三端联合发布）
+          # CrossDesk × FN Connect ${RELEASE_TAG}（三端精简正式包）
 
-          基于上游 CrossDesk \`${DESKTOP_VER}\`、Android \`${ANDROID_VER}\` 与伴生子模块 \`youyoudezhuzhu/minirtc\`，将飞牛 NAS（\`crossdeskfnos\` FPK）打造为**完整的私有 CrossDesk 服务器**——任意网络（局域网或纯外网/公司/4G/5G）下的 Windows 电脑与 Android 手机均可直接登录飞牛远程（FN Connect）互联：
+          将飞牛 NAS（\`crossdeskfnos\` FPK）作为完整的私有 CrossDesk 服务器：任意外网或内网下的 Windows 电脑与 Android 手机均可直接在 App 内登录飞牛远程（FN Connect）互联（优先 P2P 直连 0 流量，打洞失败自动走 NAS 内置 TURN-over-WSS 中继，零 Docker / 零 Coturn，随时可一键退回原版 CrossDesk）。
 
-          - **双端均支持 App 内置飞牛登录**：输入 FN ID + NAS 本地账号密码（+ 可选访问码 / 二次验证码），凭据经 Windows DPAPI / Android Keystore 加密保存（绝不落盘明文密码），支持 \`longToken\` 到期/切网自动免密续期。
-          - **原生 TLS 直连 NAS 信令**：Windows 与 Android 均直接连接 \`wss://<fn_id>.fnos.net:443/app/crossdesk/signal/ws\`（系统信任 \`*.fnos.net\` 公网证书，免自签证书、免外置 bridge 进程）。
-          - **P2P 直连 0 流量优先 + 内置 NAS TURN-over-WSS 中继闭环**：NAS 下发 STUN 优先尝试点对点直连；当双外网对称 NAT 无法打洞时，自动通过 App 内置 \`127.0.0.1:13478\` 隧道经 \`wss://<fn_id>.fnos.net/app/crossdesk/turn/ws\` 走 NAS 内存内 RFC 5766 TURN 中继（零 Docker、零 Coturn）。
-          - **随时一键恢复原版**：在设置弹窗中选择「原版 CrossDesk 模式」或点击「退出并恢复原版」即可 100% 回归原版 CrossDesk。
-
-          ## 包含产物
-          - **飞牛 NAS 服务端（零 Docker / 零 SSH）**
-            - \`crossdeskfnos-0.2.0-fnos-amd64.fpk\`（适用于 Intel N150 等 x86_64 飞牛 NAS）
-            - \`crossdeskfnos-0.2.0-fnos-arm64.fpk\`（适用于 ARM64 飞牛 NAS）
-            - \`fnconnectlab-0.1.0-fnos-amd64.fpk\` / \`arm64.fpk\`（第三阶段可行性实测应用）
-          - **Windows 客户端**
-            - \`crossdesk-win-x64-${DESKTOP_VER}.exe\`（安装包，内置飞牛登录 + 直连信令 + 内置 TURN-over-WSS 隧道）
-            - \`crossdesk-win-x64-portable-${DESKTOP_VER}.zip\`（便携版）
-            - \`fnconnect-bridge-windows-amd64.exe\` / \`fn-connect-lab-client-windows-amd64.exe\`（独立工具）
-          - **Android 控制端（arm64-v8a）**
-            - \`crossdesk-android-arm64-debug-${ANDROID_VER}.apk\`（CI 调试签名，可直接安装，内置飞牛登录 + 直连信令 + 内置 TURN-over-WSS 隧道）
-            - \`crossdesk-android-arm64-unsigned-${ANDROID_VER}.apk\`（未签名 Release APK）
+          ## 下载清单
+          - **飞牛 NAS 服务端（应用中心 → 手动安装）**
+            - \`crossdeskfnos-0.2.0-fnos-amd64.fpk\` — Intel N150 / x86_64 飞牛 NAS
+            - \`crossdeskfnos-0.2.0-fnos-arm64.fpk\` — ARM64 飞牛 NAS
+          - **Windows 客户端（任选其一）**
+            - \`crossdesk-win-x64-${DESKTOP_VER}.exe\` — 安装版
+            - \`crossdesk-win-x64-portable-${DESKTOP_VER}.zip\` — 免安装便携版
+          - **Android 控制端**
+            - \`crossdesk-android-arm64-debug-${ANDROID_VER}.apk\` — 直接安装版（arm64）
           - **校验文件**：\`SHA256SUMS.txt\`
-
-          ## 说明与文档
-          - 系统架构：\`docs/architecture/SYSTEM_ARCHITECTURE.md\`
-          - 部署与使用指南：\`docs/deployment/DEPLOYMENT_AND_USER_GUIDE.md\`
-          - 最终验收与已知限制：\`docs/reports/FINAL_ACCEPTANCE_REPORT.md\`
           EOF
 
           PRERELEASE_FLAG=""
