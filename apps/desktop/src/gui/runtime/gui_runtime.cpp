@@ -308,10 +308,13 @@ int GuiRuntime::CreateConnectionPeer() {
     params_.user_id = client_id_with_password_;
   }
 
+  fnconnect::SignalingTarget fn_target;
+  bool fn_active = false;
   if (fn_connect_) {
-    const auto fn_target = fn_connect_->ResolveSignalingTarget(
+    fn_target = fn_connect_->ResolveSignalingTarget(
         signal_server_ip, signal_server_port);
     if (fn_target.via_fn_connect_bridge) {
+      fn_active = true;
       signal_server_ip = fn_target.host;
       signal_server_port = fn_target.port;
       LOG_INFO("Routing signaling through FN Connect adapter ({}:{}, path={})",
@@ -373,6 +376,11 @@ int GuiRuntime::CreateConnectionPeer() {
           sizeof(params_.signal_server_ip) - 1);
   params_.signal_server_ip[sizeof(params_.signal_server_ip) - 1] = '\0';
   params_.signal_server_port = signal_server_port;
+  std::memset(params_.signal_ws_cookie, 0, sizeof(params_.signal_ws_cookie));
+  if (fn_active && !fn_target.ws_cookie.empty()) {
+    std::strncpy(params_.signal_ws_cookie, fn_target.ws_cookie.c_str(),
+                 sizeof(params_.signal_ws_cookie) - 1);
+  }
   // MiniRTC selects the available hardware backend and falls back to software.
   params_.hardware_acceleration = true;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__)) || defined(__APPLE__)
@@ -384,6 +392,23 @@ int GuiRuntime::CreateConnectionPeer() {
 #endif
   preferred_video_codec_ = config_center_->GetPreferredVideoCodec();
   params_.turn_mode = static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode());
+  if (fn_active && fn_connect_) {
+    const auto fn_cfg = fn_connect_->GetConfig();
+    if (fn_connect_->ShouldRunLocalTurnTunnel()) {
+      if (!fn_turn_tunnel_) fn_turn_tunnel_ = std::make_unique<fnconnect::FnTurnTunnel>();
+      fn_turn_tunnel_->Start(fnconnect::NormalizeFnHost(fn_cfg.fn_id), fn_target.ws_cookie);
+      params_.turn_mode = (fn_cfg.strategy == fnconnect::ConnectionStrategy::kFnConnectRelay)
+                              ? MiniRtcTurnForceTcp
+                              : MiniRtcTurnAutoUdpTcp;
+    } else {
+      if (fn_turn_tunnel_) fn_turn_tunnel_->Stop();
+      if (fn_cfg.strategy == fnconnect::ConnectionStrategy::kDirectOnly) {
+        params_.turn_mode = MiniRtcTurnDisabled;
+      }
+    }
+  } else if (fn_turn_tunnel_) {
+    fn_turn_tunnel_->Stop();
+  }
   params_.direct_start_bitrate_bps = config_center_->GetDirectStartBitrateBps();
   params_.relay_start_bitrate_bps = config_center_->GetRelayStartBitrateBps();
   params_.disable_receiver_padding_probing =

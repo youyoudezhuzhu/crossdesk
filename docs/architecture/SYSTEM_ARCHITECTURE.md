@@ -4,63 +4,62 @@
 
 ---
 
-## 一、总体分层架构
+## 一、总体分层架构（v0.2.0：NAS 作为完整私有 CrossDesk 服务器）
+
+> **核心定位**：任意网络（家中局域网、公司内网或 4G/5G 外网）下的 Windows PC 与 Android 手机均完全对等，**两端均可在 App 内直接登录飞牛远程（FN Connect）**，将 NAS 上的 `crossdeskfnos` FPK 作为完整私有 CrossDesk 服务器互联。
 
 ```mermaid
 flowchart TB
-    subgraph WindowsClient["Windows 客户端 (apps/desktop + network-adapters)"]
-        GUI["CrossDesk Desktop GUI<br/>(保留全部上游功能)"]
-        SVC["CrossDeskService + --unattended-host<br/>(Session 0 / Winlogon / UAC)"]
-        CPP["apps/desktop/src/network/fnconnect/<br/>FnConnectRuntime + Win32 DPAPI Store"]
-        BRIDGE["fnconnect-bridge 本地环回适配层<br/>FnSessionManager / TransportManager / UDP-over-WSS"]
+    subgraph WindowsClient["任意网络 Windows PC (apps/desktop)"]
+        GUI["CrossDesk Desktop GUI<br/>内置飞牛登录弹窗 (DPAPI 加密 Token)"]
+        SVC["CrossDeskService + --unattended-host<br/>(保留 Session 0 / 锁屏 / 隐私屏 / 虚拟屏)"]
+        WCPP["apps/desktop/src/network/fnconnect/<br/>FnConnectAuthClient + FnTurnTunnel(127.0.0.1:13478)"]
+        WMIN["MiniRTC (youyoudezhuzhu/minirtc)<br/>原生 TLS *.fnos.net + 可选 Cookie 头"]
     end
 
-    subgraph AndroidClient["Android 控制端 (apps/android)"]
-        AUI["FnConnectBindingDialog & 路径状态条"]
-        ASM["FnSessionManager + AndroidKeyStore"]
-        ANAT["NativeSession + MiniRTC (零改动)"]
+    subgraph AndroidClient["任意 4G/5G/Wi-Fi Android 手机 (apps/android)"]
+        AUI["FnConnectBindingDialog<br/>内置飞牛登录 (AndroidKeyStore 加密)"]
+        ASM["FnSessionManager + FnAuthClient<br/>+ FnTurnTunnelServer(127.0.0.1:13478)"]
+        ANAT["NativeSession + MiniRTC<br/>原生 TLS *.fnos.net + 可选 Cookie 头"]
     end
 
-    subgraph Network["独立信令与媒体多路径"]
-        LAN["局域网直连 (优先, 0 中继流量)"]
-        P2P["P2P NAT 穿透 (MiniRTC libnice + Punch, 0 中继流量)"]
-        FNC["FN Connect 统一网关<br/>wss://&lt;fn-id&gt;.fnos.net/app/crossdesk/{signal,relay}/ws"]
-        TURN["原生 Coturn 中继 (兜底)"]
+    subgraph Network["信令与媒体分离"]
+        P2P["P2P NAT 穿透 (NAS 下发 STUN，打洞成功则 0 飞牛流量)"]
+        FNC["FN Connect 统一网关 (TLS *.fnos.net)<br/>wss://&lt;fn-id&gt;.fnos.net/app/crossdesk/{signal,turn}/ws"]
+        TURN["可选外部 Coturn 中继"]
     end
 
-    subgraph FNOS["CrossDesk for fnOS 原生 FPK (fnos/)"]
+    subgraph FNOS["CrossDesk for fnOS 原生 FPK v0.2.0 (fnos/)"]
         GW["fnOS 统一网关<br/>(校验 Access Code + fnos-token, 注入 X-Trim-*)"]
         SOCK["Unix Socket: ${TRIM_APPDEST}/app.sock"]
-        SRV["crossdesk-fnos-server (Go 零 Docker 单二进制)<br/>CrossDesk 兼容信令 + 鉴权媒体中继 + 设备/流量持久化"]
-        WEB["MD3 简体中文管理后台 (5 页面)"]
+        SRV["crossdesk-fnos-server (Go 零 Docker 单二进制)<br/>CrossDesk 信令 + 内存内 RFC 5766 TURN-over-WSS 中继 + 管理后台"]
     end
 
-    GUI & SVC --> CPP --> BRIDGE
+    GUI & SVC --> WCPP --> WMIN
     AUI --> ASM --> ANAT
-    BRIDGE & ANAT --> LAN & P2P & FNC & TURN
+    WMIN & ANAT --> P2P & FNC & TURN
     FNC --> GW --> SOCK --> SRV
-    LAN --> SRV
-    SRV --> WEB
 ```
 
 ---
 
 ## 二、核心技术决策与理由
 
-### 2.1 媒体中继路线选择：首版采用方案 A（环回 WSS 信令代理 + 优先级队列 UDP-over-WSS 中继桥）
+### 2.1 v0.2.0 架构演进：直连原生 TLS 信令 + 内存内 RFC 5766 TURN-over-WSS 中继
 
-| 维度 | 方案 A（当前实施） | 方案 B（MiniRTC 内新增 `PacketTransport`，列为 v2 演进） |
-| :--- | :--- | :--- |
-| 上游兼容性 | **零修改 `minirtc` 子模块与 `libnice` 8 个补丁**，随时无缝跟进 `kunkundi/crossdesk` 上游更新 | 需在 `minirtc/src/transport/` 长期维护抽象层补丁 |
-| 端到端加密 | 100% 完整保留 MiniRTC 原生 **OpenSSL DTLS + libsrtp AES-128-GCM**，NAS 仅做密文帧转发 | 同左 |
-| TCP 队头阻塞缓解 | `relay-transport/bridge.go` 实现**双通道优先级队列**：≤256 B 小包（STUN/DTLS/RTCP/KCP 键鼠指令）优先出队；大包视频帧入有界队列（64 帧），拥塞时直接**丢弃最旧视频帧**防止延迟雪崩 | 可进一步联动 `SetRelayPath(true)` 与动态关闭冗余 FEC |
-| 许可证边界 | `fnconnect-bridge` 独立进程通过环回 Socket 通信，GPL-3.0-only 边界清晰 | 随 `minirtc` 遵循 `LGPL-3.0-only` |
+1. **为什么对伴生子模块 `minirtc` 仅做 36 行增量（`youyoudezhuzhu/minirtc`，`LGPL-3.0-only`）**：
+   - 上游 `minirtc` 的 `WsClient` 强制 `wss://` + 系统根证书校验，且 `ParseSignalServerAddress` 原生已支持 `https://<fn_id>.fnos.net:443/app/crossdesk/signal/ws`（天然拥有受 Windows 与 Android 系统信任的 `*.fnos.net` 公网证书）。
+   - 仅在 `MiniRtcParams` 末尾增加可选 `signal_ws_cookie[1024]`（默认空，100% 兼容上游），即可让 Windows 与 Android **免自签证书、免外置 `fnconnect-bridge` 进程**直接走系统级 TLS 接入飞牛统一网关。
+2. **双外网对称 NAT 媒体中继闭环（零 Docker、零 Coturn）**：
+   - NAS 端 `crossdesk-fnos-server` 内置纯 Go RFC 5766 TURN-over-WSS 引擎（`/app/crossdesk/turn/ws`），在 NAS 内存中为各端分配虚拟中继地址（`10.250.x.y:<port>`），直接转发 MiniRTC 端到端 **DTLS + SRTP** 密文包，无需在 NAS 开放任何公网 UDP 端口。
+   - Windows（`FnTurnTunnel`）与 Android（`FnTurnTunnelServer`）均在应用进程内提供轻量环回 `127.0.0.1:13478` TURN-TCP↔WSS 隧道，配合 NAS 下发的 `ice_server_config`（STUN 优先 + `turn:127.0.0.1:13478?transport=tcp` 兜底），实现**P2P 直连 0 流量优先、失败自动走 NAS 飞牛中继**。
+3. **双端无局域网限制**：
+   - 无论被控 Windows PC 在 NAS 局域网内、公司外网还是出差热点，只要登录同一飞牛 NAS，即可与外网 Android/Windows 控制端无缝互联。
 
 ### 2.2 信令与媒体严格解耦（Section 4.2 & 4.4）
 
-- **信令路径**（`LAN_IP` / `PUBLIC_DIRECT` / `VIRTUAL_LAN` / `FN_CONNECT` / `UPSTREAM_CLOUD`）与 **媒体路径**（`LAN_DIRECT` / `PUBLIC_DIRECT` / `P2P_NAT_TRAVERSAL` / `FN_CONNECT_RELAY` / `NATIVE_TURN`）完全独立。
-- **典型最优场景（场景二）**：局域网 Windows 被控端直接经 `192.168.31.50:9099` 注册至 NAS 服务端（无需登录 FN Connect）；外网手机/电脑经 FN Connect 统一网关接入 NAS 完成信令协商——若两端具备 P2P 条件直接走 P2P（**0 中继流量**），否则走 `NAS ↔ FN Connect` 单程中继。
-- **服务器身份指纹一致性校验**：NAS 服务端持久化生成 `server_fingerprint`（`/api/identity`），客户端在局域网与 FN Connect 多地址探测时强制核验指纹一致，防止错误接入其他 NAS 或中间人伪造。
+- **信令路径**（`FN_CONNECT_DIRECT_WSS` / `LAN_IP` / `UPSTREAM_CLOUD`）与 **媒体路径**（`LAN_DIRECT` / `P2P_NAT_TRAVERSAL` / `FN_CONNECT_TURN_RELAY` / `NATIVE_TURN`）完全独立。
+- **服务器身份指纹一致性校验**：NAS 服务端持久化生成 `server_fingerprint`（`/app/crossdesk/api/identity`），客户端首次登录自动锁定并在后续连接中校验一致，防止接入错误 NAS。
 
 ### 2.3 多策略管理与“原版回归开关”（Section 5.1）
 

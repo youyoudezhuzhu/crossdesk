@@ -80,7 +80,7 @@ func TestCrossDeskFnServerSignalingRelayAndAdminSecurity(t *testing.T) {
 		"device_key": map[string]any{"version": 1, "public_key": pubHex, "nonce": nonce, "signature": sigHex},
 	})
 	loginResp := readMsg(t, ctx, hostWS)
-	if loginResp["status"] != "ok" {
+	if loginResp["status"] != "success" {
 		t.Fatalf("host Ed25519 login failed: %+v", loginResp)
 	}
 	hostCred := loginResp["user_id"].(string) // "<9-digit>@<6-char>"
@@ -97,25 +97,41 @@ func TestCrossDeskFnServerSignalingRelayAndAdminSecurity(t *testing.T) {
 	defer guestWS.Close(websocket.StatusNormalClosure, "done")
 
 	writeMsg(t, ctx, guestWS, map[string]any{"type": "login", "user_id": "cli"})
-	_ = readMsg(t, ctx, guestWS)
+	guestLogin := readMsg(t, ctx, guestWS)
+	if guestLogin["status"] != "success" {
+		t.Fatalf("guest login failed: %+v", guestLogin)
+	}
+	guestID := guestLogin["user_id"].(string)
 
-	// Wrong password must fail
+	// Wrong password must fail with MiniRTC user_join_transmission failed
 	writeMsg(t, ctx, guestWS, map[string]any{"type": "join_transmission", "transmission_id": hostID + "@WRONG!"})
 	badJoin := readMsg(t, ctx, guestWS)
-	if badJoin["status"] != "error" {
-		t.Fatalf("expected error on wrong host password, got %+v", badJoin)
+	if badJoin["type"] != "user_join_transmission" || badJoin["status"] != "failed" {
+		t.Fatalf("expected failed user_join_transmission on wrong host password, got %+v", badJoin)
 	}
 
-	// Correct password succeeds and issues authenticated fn_relay token
-	writeMsg(t, ctx, guestWS, map[string]any{"type": "join_transmission", "transmission_id": hostCred})
-	joinOk := readMsg(t, ctx, guestWS)
+	// Correct password notifies host with user_join_transmission + ICE config & delivers join_delivery to guest
+	writeMsg(t, ctx, guestWS, map[string]any{"type": "join_transmission", "transmission_id": hostCred, "request_id": "req-1"})
+	joinDelivery := readMsg(t, ctx, guestWS)
 	hostNotif := readMsg(t, ctx, hostWS)
-	if joinOk["status"] != "ok" || hostNotif["type"] != "user_join_transmission" {
-		t.Fatalf("join failed: guest=%+v host=%+v", joinOk, hostNotif)
+	if joinDelivery["type"] != "join_delivery" || hostNotif["type"] != "user_join_transmission" || hostNotif["status"] != "success" {
+		t.Fatalf("join failed: guest=%+v host=%+v", joinDelivery, hostNotif)
 	}
-	fnRelay := joinOk["fn_relay"].(map[string]any)
+	fnRelay := hostNotif["fn_relay"].(map[string]any)
 	sessID := fnRelay["session"].(string)
 	relayTok := fnRelay["token"].(string)
+
+	// Host sends SDP offer -> server swaps remote_user_id to hostID and attaches guest ICE config
+	writeMsg(t, ctx, hostWS, map[string]any{
+		"type":            "offer",
+		"transmission_id": hostID,
+		"remote_user_id":  guestID,
+		"sdp":             "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
+	})
+	guestOffer := readMsg(t, ctx, guestWS)
+	if guestOffer["type"] != "offer" || guestOffer["remote_user_id"] != hostID || guestOffer["ice"] == nil {
+		t.Fatalf("forwarded offer missing swapped remote_user_id or ice: %+v", guestOffer)
+	}
 
 	// 5. Media relay rejects bad token (403) and forwards binary frames between LAN Host & FN Connect Guest!
 	_, badRelayResp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(gwTS.URL, "http")+"/app/crossdesk/relay/ws?session="+sessID+"&token=bad&role=guest", &websocket.DialOptions{HTTPHeader: gwHeaders})

@@ -84,12 +84,25 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         }
         return fnSessionManager;
     }
+    private String effectiveSignalHost() {
+        return fnSession().isActiveForSignaling() ? fnSession().signalingServerUrl() : host;
+    }
+    private int effectiveSignalPort() {
+        return fnSession().isActiveForSignaling() ? fnSession().signalingServerPort() : port;
+    }
+    private String effectiveSignalCookie() {
+        return fnSession().isActiveForSignaling() ? fnSession().gatewayCookieHeader(true) : "";
+    }
     private void verifySignaling() {
         if (signaling != null) signaling.verifySignaling();
         if (session != null && session != signaling) session.verifySignaling();
-        if (fnSessionManager != null && fnSessionManager.getConfig().isActive()
+        if (fnSessionManager != null && fnSessionManager.isActiveForSignaling()
                 && fnSessionManager.getConfig().autoReconnect) {
-            fnSessionManager.verifyBeforeConnect((code, detail) -> { });
+            fnSessionManager.verifyBeforeConnect((code, detail) -> {
+                if ("FN_CONNECT_REFRESHED".equals(detail)) {
+                    runOnUiThread(() -> { stopSignaling(); ensureSignaling(); });
+                }
+            });
         }
     }
     private String signalingServer="", localIdentity="", signalError="";
@@ -163,7 +176,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private LinearLayout column(){return ui.column();}
     private LinearLayout row(){return ui.row();}
     private TextView text(String title,int size,boolean bold){return ui.text(title,size,bold);}
-    private String serverKey(){return host+":"+port;}
+    private String serverKey(){return effectiveSignalHost()+":"+effectiveSignalPort();}
     private void toast(String value){Toast.makeText(this,value,Toast.LENGTH_SHORT).show();}
     private void hideKeyboard(){((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);root.clearFocus();}
     // Legacy inset handling also includes the IME on non-session pages. The
@@ -577,7 +590,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             ensureSignaling();
             if(signaling==null){pendingPassword="";toast(L10n.tr("请先完成联网授权"));return;}
         }
-        session=new NativeSession(this,host,port,id,secret,this);
+        fnSession().syncTurnTunnel();
+        session=new NativeSession(this,effectiveSignalHost(),effectiveSignalPort(),effectiveSignalCookie(),id,secret,this);
         session.expectedKey=expectedHostKey;session.savedCredential=saved;
         showProgress();
         session.start();
@@ -794,28 +808,14 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         String fnStatusText = !fnCfg.enabled ? L10n.tr("未启用")
                 : (fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL
                         ? L10n.tr("原版模式")
-                        : (fnCfg.fnId.isEmpty() ? fnCfg.strategy.name() : fnCfg.fnId + " · " + fnCfg.strategy.name()));
+                        : (fnSession().isActiveForSignaling()
+                                ? fnCfg.fnId + " · " + L10n.tr("已登录")
+                                : (fnCfg.fnId.isEmpty() ? L10n.tr("未登录") : fnCfg.fnId + " · " + L10n.tr("未登录"))));
         link(fnCard, L10n.tr("飞牛 NAS (FN Connect)"), fnStatusText, () ->
                 cn.crossdesk.mobile.fnconnect.FnConnectBindingDialog.show(this, fnSession(), () -> {
-                    cn.crossdesk.mobile.fnconnect.FnConnectConfig updated = fnSession().getConfig();
-                    if (updated.isActive() && updated.preferLan && !updated.lanAddress.isEmpty()) {
-                        try {
-                            java.net.URI u = java.net.URI.create(updated.lanAddress.contains("://")
-                                    ? updated.lanAddress : "http://" + updated.lanAddress);
-                            if (u.getHost() != null && !u.getHost().isEmpty()) {
-                                host = u.getHost();
-                                port = u.getPort() > 0 ? u.getPort() : 9099;
-                                preferences.edit().putString("host", host).putInt("port", port).apply();
-                                ensureSignaling();
-                            }
-                        } catch (Exception ignored) { }
-                    } else if (!updated.enabled
-                            || updated.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL) {
-                        host = "api.crossdesk.cn";
-                        port = 9099;
-                        preferences.edit().putString("host", host).putInt("port", port).apply();
-                        ensureSignaling();
-                    }
+                    fnSession().syncTurnTunnel();
+                    stopSignaling();
+                    ensureSignaling();
                     settings();
                 }));
         backAction=()->{if(toggle.isChecked()&&!saveServer(address,number))return;hideKeyboard();home("");};
@@ -1085,7 +1085,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         if(signaling!=null&&!signaling.isClosed()&&signalingServer.equals(serverKey()))return;
         if(!announcementServer.equals(serverKey())){announcementInbox.reset();announcementServer=serverKey();}
         stopSignaling();signalState=0;signalError="";signalingServer=serverKey();
-        signaling=new NativeSession(this,host,port,"","",this);
+        fnSession().syncTurnTunnel();
+        signaling=new NativeSession(this,effectiveSignalHost(),effectiveSignalPort(),effectiveSignalCookie(),"","",this);
         renderSignaling();signaling.start();
     }
     private void stopSignaling(){

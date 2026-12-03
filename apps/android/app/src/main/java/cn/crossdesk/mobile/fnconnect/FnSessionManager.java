@@ -12,15 +12,21 @@ import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
 
 /**
- * Android on-demand FN Connect session manager (Section 6.5):
- *  - Checks & restores stored Keystore credentials on app launch, network change, and pre-connect.
- *  - Verifies server identity fingerprint across LAN and FN Connect endpoints.
- *  - Avoids permanent background keepalive services to conserve mobile battery.
+ * Android FN Connect session & NAS server manager (v0.2.0):
+ *  - Performs real FN Connect login (/websocket?type=main RSA+AES, Access Code, 2FA TOTP)
+ *    and passwordless longToken session recovery.
+ *  - Treats the user's Feiniu NAS (crossdeskfnos FPK) as a complete private CrossDesk server
+ *    reachable from ANY network (4G/5G/external Wi-Fi) via https://<fn_id>.fnos.net/app/crossdesk.
+ *  - Automatically manages the in-process loopback TURN-TCP<->WSS tunnel (127.0.0.1:13478)
+ *    so MiniRTC falls back seamlessly to NAS TURN relay when P2P hole-punching fails.
  */
 public final class FnSessionManager {
     private final FnCredentialStore store;
+    private final FnTurnTunnelServer turnTunnel = new FnTurnTunnelServer();
     private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "CrossDesk-FnAuth"));
     private volatile FnConnectConfig config = new FnConnectConfig();
+    private volatile String username = "";
+    private volatile String deviceId = "";
     private volatile String fnosToken = "";
     private volatile String longToken = "";
     private volatile String secretB64 = "";
@@ -29,13 +35,40 @@ public final class FnSessionManager {
     public FnSessionManager(Context context) {
         this.store = new FnCredentialStore(context);
         restoreFromKeystore();
+        syncTurnTunnel();
     }
 
     public FnConnectConfig getConfig() { return config; }
+    public String getUsername() { return username; }
+    public boolean hasSession() { return fnosToken != null && !fnosToken.isEmpty(); }
+
+    public boolean isActiveForSignaling() {
+        return config.isActive() && !config.fnId.isEmpty() && hasSession();
+    }
+
+    public String signalingServerUrl() {
+        if (!isActiveForSignaling()) return "";
+        return "https://" + FnAuthClient.fnHost(config.fnId) + "/app/crossdesk/signal/ws";
+    }
+
+    public int signalingServerPort() {
+        return 443;
+    }
 
     public void updateConfig(FnConnectConfig next) {
         this.config = next;
         persistQuietly();
+        syncTurnTunnel();
+    }
+
+    public void syncTurnTunnel() {
+        if (isActiveForSignaling()
+                && config.strategy != FnConnectConfig.ConnectionStrategy.DIRECT_ONLY
+                && config.strategy != FnConnectConfig.ConnectionStrategy.NATIVE_TURN) {
+            turnTunnel.start(FnAuthClient.fnHost(config.fnId), () -> gatewayCookieHeader(true));
+        } else {
+            turnTunnel.stop();
+        }
     }
 
     public void setSessionTokens(String token, String longTok, String secret, String accessCodeSess) {
@@ -44,6 +77,7 @@ public final class FnSessionManager {
         this.secretB64 = secret == null ? "" : secret;
         this.accessCodeSession = accessCodeSess == null ? "" : accessCodeSess;
         persistQuietly();
+        syncTurnTunnel();
     }
 
     public String gatewayCookieHeader(boolean useRelayMode) {
@@ -61,8 +95,44 @@ public final class FnSessionManager {
     }
 
     /**
-     * Checks connectivity and server identity consistency across LAN (preferred) and FN Connect.
-     * Enforces strict TLS certificate verification (never trusts all certificates).
+     * Logs into FN Connect with NAS local account credentials (never stores plaintext password),
+     * verifies the CrossDesk for fnOS server identity via Unified Gateway, and activates
+     * direct WSS signaling + local TURN-over-WSS relay tunnel.
+     */
+    public void loginAndBind(FnConnectConfig nextCfg, String user, String password,
+                             String accessCode, String totpCode,
+                             BiConsumer<FnConnectConfig.DiagnosticCode, String> callback) {
+        io.execute(() -> {
+            FnAuthClient.AuthResult res = FnAuthClient.login(
+                    nextCfg.fnId, user, password, accessCode, totpCode, deviceId);
+            if (!res.ok) {
+                callback.accept(res.code, res.message);
+                return;
+            }
+            this.config = nextCfg;
+            this.username = user == null ? "" : user.trim();
+            this.deviceId = res.deviceId;
+            this.fnosToken = res.token;
+            this.longToken = res.longToken;
+            this.secretB64 = res.secretB64;
+            this.accessCodeSession = res.accessCodeSess;
+            persistQuietly();
+            syncTurnTunnel();
+
+            // Verify CrossDesk for fnOS app is running behind Unified Gateway & pin fingerprint
+            String fnBase = "https://" + FnAuthClient.fnHost(nextCfg.fnId);
+            ProbeResult probe = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, nextCfg.serverFingerprint);
+            if (probe.code == FnConnectConfig.DiagnosticCode.OK) {
+                callback.accept(FnConnectConfig.DiagnosticCode.OK,
+                        "已登录飞牛 NAS 并连通 CrossDesk 服务端（指纹：" + config.serverFingerprint + "）");
+            } else {
+                callback.accept(probe.code, "飞牛账号已登录，但 CrossDesk 服务端检查异常：" + probe.detail);
+            }
+        });
+    }
+
+    /**
+     * Checks connectivity & server identity; automatically refreshes expired fnos-token via longToken.
      */
     public void verifyBeforeConnect(BiConsumer<FnConnectConfig.DiagnosticCode, String> callback) {
         io.execute(() -> {
@@ -71,35 +141,41 @@ public final class FnSessionManager {
                 callback.accept(FnConnectConfig.DiagnosticCode.OK, "UPSTREAM_ORIGINAL");
                 return;
             }
-            // Prefer LAN when enabled and configured
-            if (cfg.preferLan && !cfg.lanAddress.isEmpty()
-                    && cfg.strategy != FnConnectConfig.ConnectionStrategy.FN_CONNECT_RELAY) {
-                ProbeResult lan = probeIdentity(cfg.lanAddress + "/api/identity", false, cfg.serverFingerprint);
-                if (lan.code == FnConnectConfig.DiagnosticCode.OK) {
-                    callback.accept(FnConnectConfig.DiagnosticCode.OK, "LAN_IP");
-                    return;
-                }
-                if (lan.code == FnConnectConfig.DiagnosticCode.REMOTE_AUTH_FAILED) {
-                    callback.accept(lan.code, lan.detail);
-                    return;
-                }
-            }
-            if (cfg.strategy == FnConnectConfig.ConnectionStrategy.DIRECT_ONLY || cfg.fnId.isEmpty()) {
-                callback.accept(FnConnectConfig.DiagnosticCode.NAS_OFFLINE, "直连模式未探测到可用局域网或公网地址");
+            if (cfg.fnId.isEmpty()) {
+                callback.accept(FnConnectConfig.DiagnosticCode.NAS_OFFLINE, "未配置飞牛 FN ID");
                 return;
             }
-            String fnBase = "https://" + cfg.fnId + ".fnos.net";
+            String fnBase = "https://" + FnAuthClient.fnHost(cfg.fnId);
             ProbeResult fn = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, cfg.serverFingerprint);
+            if (fn.code == FnConnectConfig.DiagnosticCode.FN_LOGIN_EXPIRED
+                    && cfg.autoLogin && !longToken.isEmpty() && !secretB64.isEmpty()) {
+                FnAuthClient.AuthResult refreshed = FnAuthClient.refreshWithLongToken(
+                        cfg.fnId, longToken, secretB64, accessCodeSession, deviceId);
+                if (refreshed.ok) {
+                    this.fnosToken = refreshed.token;
+                    this.longToken = refreshed.longToken;
+                    persistQuietly();
+                    syncTurnTunnel();
+                    fn = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, cfg.serverFingerprint);
+                    if (fn.code == FnConnectConfig.DiagnosticCode.OK) {
+                        callback.accept(FnConnectConfig.DiagnosticCode.OK, "FN_CONNECT_REFRESHED");
+                        return;
+                    }
+                }
+            }
             callback.accept(fn.code, fn.code == FnConnectConfig.DiagnosticCode.OK ? "FN_CONNECT" : fn.detail);
         });
     }
 
     public void revokeAndUnbind() {
+        turnTunnel.stop();
+        username = "";
         fnosToken = "";
         longToken = "";
         secretB64 = "";
         accessCodeSession = "";
         config.enabled = false;
+        config.serverFingerprint = "";
         store.clear();
     }
 
@@ -117,8 +193,8 @@ public final class FnSessionManager {
         try {
             conn = (HttpURLConnection) new URL(endpoint).openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(3500);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
             conn.setRequestMethod("GET");
             if (useRelay) {
                 conn.setRequestProperty("Cookie", gatewayCookieHeader(true));
@@ -140,7 +216,7 @@ public final class FnSessionManager {
                 return new ProbeResult(FnConnectConfig.DiagnosticCode.FN_LOGIN_EXPIRED, "飞牛登录态已过期，请刷新或重新登录");
             }
             if (status == 404 || status == 502 || status == 503) {
-                return new ProbeResult(FnConnectConfig.DiagnosticCode.NAS_OFFLINE, "NAS CrossDesk 服务端未运行");
+                return new ProbeResult(FnConnectConfig.DiagnosticCode.NAS_OFFLINE, "NAS 上尚未启动 CrossDesk 服务端 FPK");
             }
             if (status != 200) {
                 return new ProbeResult(FnConnectConfig.DiagnosticCode.FN_CONNECT_UNAVAILABLE, "HTTP " + status);
@@ -179,6 +255,8 @@ public final class FnSessionManager {
             c.autoReconnect = o.optBoolean("auto_reconnect", true);
             c.preferLan = o.optBoolean("prefer_lan", true);
             this.config = c;
+            this.username = o.optString("username", "");
+            this.deviceId = o.optString("device_id", "");
             this.fnosToken = o.optString("token", "");
             this.longToken = o.optString("long_token", "");
             this.secretB64 = o.optString("secret", "");
@@ -198,6 +276,8 @@ public final class FnSessionManager {
             o.put("auto_login", config.autoLogin);
             o.put("auto_reconnect", config.autoReconnect);
             o.put("prefer_lan", config.preferLan);
+            o.put("username", username);
+            o.put("device_id", deviceId);
             o.put("token", fnosToken);
             o.put("long_token", longToken);
             o.put("secret", secretB64);

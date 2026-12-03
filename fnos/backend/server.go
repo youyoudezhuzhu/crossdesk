@@ -87,6 +87,7 @@ type CrossDeskFnServer struct {
 	store         *StateStore
 	gatewayPrefix string
 	startedAt     time.Time
+	turnRelay     *TurnWSRelay
 
 	sigMu       sync.Mutex
 	clients     map[string]*signalClient      // user_id -> client
@@ -114,6 +115,7 @@ func NewCrossDeskFnServer(store *StateStore, gatewayPrefix string) *CrossDeskFnS
 		relaySlots:    make(map[string]*relaySlot),
 		logs:          make([]serverLog, 0, maxLogHistory),
 	}
+	s.turnRelay = NewTurnWSRelay(s)
 	s.logf("INFO", "server.init", "CrossDesk for fnOS %s initialized (fingerprint=%s)", AppVersion, store.Fingerprint())
 	return s
 }
@@ -150,6 +152,7 @@ func (s *CrossDeskFnServer) dispatch(w http.ResponseWriter, r *http.Request, fro
 			"version":            AppVersion,
 			"upstream_crossdesk": UpstreamCrossDeskVer,
 			"server_fingerprint": s.store.Fingerprint(),
+			"turn_ws_enabled":    s.store.NetworkConfig().EnableFNConnect,
 		})
 		return
 	}
@@ -176,6 +179,22 @@ func (s *CrossDeskFnServer) dispatch(w http.ResponseWriter, r *http.Request, fro
 			return
 		}
 		s.handleSignalingWS(w, r, "LAN")
+		return
+	}
+
+	// Built-in RFC 5766 TURN-over-WSS media relay endpoint (/app/crossdesk/turn/ws)
+	if path == "/turn/ws" {
+		if fromGateway {
+			if strings.TrimSpace(r.Header.Get("X-Trim-Userid")) == "" {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "fnOS login required"})
+				return
+			}
+			if !s.store.NetworkConfig().EnableFNConnect {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "FN Connect TURN relay disabled"})
+				return
+			}
+		}
+		s.turnRelay.HandleWS(w, r)
 		return
 	}
 
@@ -522,7 +541,7 @@ func (s *CrossDeskFnServer) handleSignalLogin(ctx context.Context, client *signa
 		}
 		if pubKeyHex != "" && sigHex != "" {
 			if client.challenge == "" || nonce != client.challenge || !verifyEd25519Transcript(devID, pubKeyHex, nonce, sigHex) {
-				_ = client.sendJSON(ctx, map[string]any{"type": "login", "status": "error", "error": "REMOTE_AUTH_FAILED"})
+				_ = client.sendJSON(ctx, map[string]any{"type": "login", "status": "fail", "error_code": "REMOTE_AUTH_FAILED"})
 				return
 			}
 		}
@@ -535,22 +554,28 @@ func (s *CrossDeskFnServer) handleSignalLogin(ctx context.Context, client *signa
 		assigned := devID + "-" + randomHexBytes(6)
 		client.id = assigned
 		s.registerOnlineClient(client)
-		_ = client.sendJSON(ctx, map[string]any{
+		iceCfg, legacyTurn := s.buildMiniRTCIceConfig(assigned, client.accessPath)
+		resp := map[string]any{
 			"type":                  "login",
-			"status":                "ok",
+			"status":                "success",
 			"user_id":               assigned,
 			"ice_config_version":    1,
 			"heartbeat_seconds":     20,
 			"join_delivery_version": 1,
 			"server_fingerprint":    s.store.Fingerprint(),
-		})
+			"ice":                   iceCfg,
+		}
+		if legacyTurn != nil {
+			resp["turn"] = legacyTurn
+		}
+		_ = client.sendJSON(ctx, resp)
 		return
 	}
 
 	baseID := strings.TrimPrefix(devID, "C-")
 	rec, issuedPwd, err := s.store.RegisterOrUpdateDevice(baseID, password, pubKeyHex, client.accessPath)
 	if err != nil {
-		_ = client.sendJSON(ctx, map[string]any{"type": "login", "status": "error", "error": err.Error()})
+		_ = client.sendJSON(ctx, map[string]any{"type": "login", "status": "fail", "error_code": err.Error()})
 		return
 	}
 	client.baseID = rec.ID
@@ -565,17 +590,23 @@ func (s *CrossDeskFnServer) handleSignalLogin(ctx context.Context, client *signa
 	if issuedPwd != "" && !isClone {
 		respUserID = rec.ID + "@" + issuedPwd
 	}
+	iceCfg, legacyTurn := s.buildMiniRTCIceConfig(client.id, client.accessPath)
 	s.logf("INFO", "signal.login", "device=%s path=%s", client.id, client.accessPath)
-	_ = client.sendJSON(ctx, map[string]any{
+	resp := map[string]any{
 		"type":                  "login",
-		"status":                "ok",
+		"status":                "success",
 		"user_id":               respUserID,
 		"device_key_version":    1,
 		"ice_config_version":    1,
-		"heartbeat_seconds":     60,
+		"heartbeat_seconds":     30,
 		"join_delivery_version": 1,
 		"server_fingerprint":    s.store.Fingerprint(),
-	})
+		"ice":                   iceCfg,
+	}
+	if legacyTurn != nil {
+		resp["turn"] = legacyTurn
+	}
+	_ = client.sendJSON(ctx, resp)
 }
 
 func (s *CrossDeskFnServer) handlePresenceQuery(ctx context.Context, client *signalClient, msg map[string]any) {
@@ -598,11 +629,11 @@ func (s *CrossDeskFnServer) handleJoinTransmission(ctx context.Context, guest *s
 	txRaw, _ := msg["transmission_id"].(string)
 	hostID, hostPwd := splitUserPassword(txRaw)
 	if hostID == "" {
-		_ = guest.sendJSON(ctx, map[string]any{"type": "join_transmission", "status": "error", "error": "INVALID_HOST_ID"})
+		_ = guest.sendJSON(ctx, map[string]any{"type": "user_join_transmission", "status": "failed", "transmission_id": txRaw, "reason": "INVALID_HOST_ID"})
 		return
 	}
 	if !s.store.VerifyHostPassword(hostID, hostPwd) {
-		_ = guest.sendJSON(ctx, map[string]any{"type": "join_transmission", "status": "error", "error": "REMOTE_AUTH_FAILED"})
+		_ = guest.sendJSON(ctx, map[string]any{"type": "user_join_transmission", "status": "failed", "transmission_id": hostID, "reason": "WRONG_PASSWORD"})
 		return
 	}
 
@@ -611,12 +642,12 @@ func (s *CrossDeskFnServer) handleJoinTransmission(ctx context.Context, guest *s
 	cfg := s.store.NetworkConfig()
 	if !ok {
 		s.sigMu.Unlock()
-		_ = guest.sendJSON(ctx, map[string]any{"type": "join_transmission", "status": "error", "error": "PEER_OFFLINE"})
+		_ = guest.sendJSON(ctx, map[string]any{"type": "user_join_transmission", "status": "failed", "transmission_id": hostID, "reason": "NO_SUCH_TRANSMISSION_ID"})
 		return
 	}
 	if len(s.relaySlots) >= cfg.MaxConcurrentRelays {
 		s.sigMu.Unlock()
-		_ = guest.sendJSON(ctx, map[string]any{"type": "join_transmission", "status": "error", "error": "RELAY_BANDWIDTH_LIMITED"})
+		_ = guest.sendJSON(ctx, map[string]any{"type": "user_join_transmission", "status": "failed", "transmission_id": hostID, "reason": "RELAY_BANDWIDTH_LIMITED"})
 		return
 	}
 
@@ -640,41 +671,101 @@ func (s *CrossDeskFnServer) handleJoinTransmission(ctx context.Context, guest *s
 	}
 	s.sigMu.Unlock()
 
-	icePayload := s.buildICEPayload(hostID, sessID, relayTok)
-	_ = hostClient.sendJSON(ctx, map[string]any{
+	hostIce, hostTurn := s.buildMiniRTCIceConfig(hostID, hostClient.accessPath)
+	hostMsg := map[string]any{
 		"type":            "user_join_transmission",
+		"status":          "success",
 		"transmission_id": hostID,
 		"user_id":         guest.id,
 		"session_id":      sessID,
-		"session_ticket":  sessID,
-		"ice":             icePayload,
+		"ice":             hostIce,
 		"fn_relay":        map[string]any{"session": sessID, "token": relayTok, "role": "host", "path": s.gatewayPrefix + "/relay/ws"},
-	})
-	_ = guest.sendJSON(ctx, map[string]any{
-		"type":            "join_transmission",
-		"status":          "ok",
-		"transmission_id": hostID,
-		"session_id":      sessID,
-		"ice":             s.buildICEPayload(guest.id, sessID, relayTok),
-		"fn_relay":        map[string]any{"session": sessID, "token": relayTok, "role": "guest", "path": s.gatewayPrefix + "/relay/ws"},
-	})
-	s.logf("INFO", "session.join", "session=%s host=%s guest=%s", sessID, hostID, guest.id)
+	}
+	if hostTurn != nil {
+		hostMsg["turn"] = hostTurn
+	}
+	_ = hostClient.sendJSON(ctx, hostMsg)
+
+	if reqID, ok := msg["request_id"].(string); ok && reqID != "" {
+		_ = guest.sendJSON(ctx, map[string]any{
+			"type":            "join_delivery",
+			"request_id":      reqID,
+			"transmission_id": hostID,
+			"status":          "delivered",
+		})
+	}
+	s.logf("INFO", "session.join", "session=%s host=%s guest=%s host_path=%s guest_path=%s",
+		sessID, hostID, guest.id, hostClient.accessPath, guest.accessPath)
 }
 
-func (s *CrossDeskFnServer) buildICEPayload(recipient, sessID, relayTok string) map[string]any {
+// buildMiniRTCIceConfig constructs the exact upstream CrossDesk / MiniRTC v1 ICE payload:
+//  1. STUN servers so two clients attempt zero-quota P2P direct first.
+//  2. Built-in NAS TURN-over-FN-Connect endpoint (turn:127.0.0.1:13478?transport=tcp)
+//     with HMAC-SHA1 ephemeral credentials when connected via FN Connect.
+//  3. Optional external Coturn server if configured by the NAS admin.
+func (s *CrossDeskFnServer) buildMiniRTCIceConfig(recipient, accessPath string) (map[string]any, map[string]any) {
 	cfg := s.store.NetworkConfig()
-	servers := make([]map[string]any, 0, 2)
-	if cfg.EnableNativeTURN && cfg.CoturnHost != "" && cfg.CoturnSecret != "" {
-		if turn := IssueTURNCredentials(cfg.CoturnHost, cfg.CoturnPort, cfg.CoturnSecret, recipient, 3600); turn != nil {
-			servers = append(servers, turn)
+	now := time.Now().Unix()
+	ttl := int64(3600)
+	expiresAt := now + ttl
+	id := randomHexBytes(16) // 32 hex chars required by MiniRTC ParseIceServerConfiguration
+
+	servers := make([]map[string]any, 0, 3)
+	if len(cfg.STUNServers) > 0 {
+		servers = append(servers, map[string]any{"urls": cfg.STUNServers})
+	}
+
+	var legacyTurn map[string]any
+	if cfg.EnableFNConnect && (accessPath == "FN_CONNECT" || cfg.CoturnHost == "") {
+		secret := s.store.EffectiveTURNSecret()
+		username := fmt.Sprintf("%d:%s:%s", expiresAt, recipient, id[:8])
+		password := computeTURNPassword(secret, username)
+		servers = append(servers, map[string]any{
+			"urls":       []string{"turn:127.0.0.1:13478?transport=tcp"},
+			"username":   username,
+			"credential": password,
+			"expires_at": expiresAt,
+		})
+		legacyTurn = map[string]any{
+			"host":       "127.0.0.1",
+			"port":       13478,
+			"username":   username,
+			"password":   password,
+			"expires_at": expiresAt,
 		}
 	}
-	return map[string]any{
-		"version":            1,
-		"servers":            servers,
-		"fn_connect_enabled": cfg.EnableFNConnect,
-		"relay_session":      sessID,
+
+	if cfg.EnableNativeTURN && cfg.CoturnHost != "" && cfg.CoturnSecret != "" {
+		port := cfg.CoturnPort
+		if port <= 0 {
+			port = 3478
+		}
+		username := fmt.Sprintf("%d:%s:%s", expiresAt, recipient, id[:8])
+		password := computeTURNPassword(cfg.CoturnSecret, username)
+		servers = append(servers, map[string]any{
+			"urls":       []string{fmt.Sprintf("turn:%s:%d?transport=udp", cfg.CoturnHost, port)},
+			"username":   username,
+			"credential": password,
+			"expires_at": expiresAt,
+		})
+		if legacyTurn == nil {
+			legacyTurn = map[string]any{
+				"host":       cfg.CoturnHost,
+				"port":       port,
+				"username":   username,
+				"password":   password,
+				"expires_at": expiresAt,
+			}
+		}
 	}
+
+	ice := map[string]any{
+		"version":    1,
+		"id":         id,
+		"expires_at": expiresAt,
+		"servers":    servers,
+	}
+	return ice, legacyTurn
 }
 
 func (s *CrossDeskFnServer) handlePeerForward(ctx context.Context, sender *signalClient, msgType string, msg map[string]any) {
@@ -688,8 +779,22 @@ func (s *CrossDeskFnServer) handlePeerForward(ctx context.Context, sender *signa
 	if target == nil {
 		return
 	}
-	msg["user_id"] = sender.id
-	_ = target.sendJSON(ctx, msg)
+	forwarded := make(map[string]any, len(msg)+3)
+	for k, v := range msg {
+		forwarded[k] = v
+	}
+	// Upstream CrossDesk/MiniRTC expects remote_user_id to identify the sender
+	forwarded["remote_user_id"] = sender.id
+	forwarded["user_id"] = sender.id
+	if msgType == "offer" {
+		// MiniRTC BuildConnectionInfo requires per-connection ICE config on incoming offer
+		guestIce, guestTurn := s.buildMiniRTCIceConfig(target.id, target.accessPath)
+		forwarded["ice"] = guestIce
+		if guestTurn != nil {
+			forwarded["turn"] = guestTurn
+		}
+	}
+	_ = target.sendJSON(ctx, forwarded)
 }
 
 func (s *CrossDeskFnServer) handleSessionRoute(sender *signalClient, msg map[string]any) {

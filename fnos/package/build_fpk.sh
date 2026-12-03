@@ -8,7 +8,7 @@ DIST_DIR="${FNOS_DIR}/dist"
 STAGE_ROOT="${FNOS_DIR}/.staging"
 FNPACK_BIN="${FNPACK_BIN:-/tmp/tools/fnpack-1.3.3}"
 INSPECTOR_PY="/tmp/research/fn-fpk-builder-skill/scripts/fpk.py"
-VERSION="0.1.0"
+VERSION="0.2.0"
 
 if [ ! -x "${FNPACK_BIN}" ]; then
   echo "ERROR: fnpack not found at ${FNPACK_BIN}" >&2

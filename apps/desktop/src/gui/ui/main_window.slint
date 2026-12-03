@@ -972,6 +972,11 @@ export component MainWindow inherits Window {
     in-out property <bool> fn-connect-settings-open: false;
     in-out property <string> fn-connect-fn-id: "";
     in-out property <string> fn-connect-lan-address: "";
+    in-out property <string> fn-connect-username: "";
+    in-out property <string> fn-connect-password: "";
+    in-out property <string> fn-connect-access-code: "";
+    in-out property <string> fn-connect-totp: "";
+    in-out property <string> fn-connect-login-status: "当前未登录飞牛远程";
     in-out property <string> fn-connect-strategy: "AUTO";
     in-out property <bool> fn-connect-prefer-lan: true;
     in-out property <bool> fn-connect-auto-login: true;
@@ -996,6 +1001,7 @@ export component MainWindow inherits Window {
     callback cancel-self-hosted-settings;
     callback save-fn-connect-settings() -> bool;
     callback cancel-fn-connect-settings;
+    callback logout-fn-connect;
     callback browse-save-path;
     callback open-download;
     callback open-manual-download;
@@ -3765,33 +3771,61 @@ export component MainWindow inherits Window {
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 380px; height: root.fn-connect-settings-error == "" ? 356px : 398px;
+            width: 410px; height: root.fn-connect-settings-error == "" ? 424px : 464px;
             border-radius: UiRadius.surface; outline-color: UiSurface.edge; background: #f8fafc;
             TouchArea { clicked => { focus-sink.focus(); } }
             Text {
-                x: 18px; y: 16px; width: parent.width - 36px; height: 24px;
-                text: "飞牛 NAS (FN Connect) 绑定与连接策略"; font-size: 15px; font-weight: 600; color: #22324a;
+                x: 18px; y: 14px; width: parent.width - 36px; height: 22px;
+                text: "飞牛 NAS (FN Connect) 私有服务器登录"; font-size: 15px; font-weight: 600; color: #22324a;
             }
-            Text { x: 18px; y: 48px; width: parent.width - 36px; height: 18px; text: "FN ID（例如 mynas）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            Text {
+                x: 18px; y: 38px; width: parent.width - 36px; height: 18px;
+                text: root.fn-connect-login-status;
+                color: #2563eb; font-size: 11px; vertical-alignment: center; overflow: elide;
+            }
+            Text { x: 18px; y: 62px; width: parent.width - 36px; height: 18px; text: "FN ID（例如 mynas）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
             RoundedLineEdit {
-                x: 18px; y: 70px; width: parent.width - 36px; height: 30px;
+                x: 18px; y: 82px; width: parent.width - 36px; height: 28px;
                 surrounding-background: #f8fafc;
                 normal-outline-color: UiSurface.edge;
                 text <=> root.fn-connect-fn-id;
             }
-            Text { x: 18px; y: 108px; width: parent.width - 36px; height: 18px; text: "NAS 局域网地址（可选，例如 http://192.168.31.50:9099）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            Text { x: 18px; y: 116px; width: (parent.width - 44px) / 2; height: 18px; text: "NAS 本地用户名"; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            Text { x: 26px + (parent.width - 44px) / 2; y: 116px; width: (parent.width - 44px) / 2; height: 18px; text: "NAS 密码（不落盘）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
             RoundedLineEdit {
-                x: 18px; y: 130px; width: parent.width - 36px; height: 30px;
+                x: 18px; y: 136px; width: (parent.width - 44px) / 2; height: 28px;
                 surrounding-background: #f8fafc;
                 normal-outline-color: UiSurface.edge;
-                text <=> root.fn-connect-lan-address;
+                text <=> root.fn-connect-username;
             }
-            Text { x: 18px; y: 168px; width: parent.width - 36px; height: 18px; text: "连接策略（点击切换）：" + root.fn-connect-strategy; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            RoundedLineEdit {
+                x: 26px + (parent.width - 44px) / 2; y: 136px; width: (parent.width - 44px) / 2; height: 28px;
+                surrounding-background: #f8fafc;
+                normal-outline-color: UiSurface.edge;
+                input-type: InputType.password;
+                text <=> root.fn-connect-password;
+            }
+            Text { x: 18px; y: 170px; width: (parent.width - 44px) / 2; height: 18px; text: "飞牛访问码（可选）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            Text { x: 26px + (parent.width - 44px) / 2; y: 170px; width: (parent.width - 44px) / 2; height: 18px; text: "二次验证动态码（可选）"; color: #34445a; font-size: 12px; vertical-alignment: center; }
+            RoundedLineEdit {
+                x: 18px; y: 190px; width: (parent.width - 44px) / 2; height: 28px;
+                surrounding-background: #f8fafc;
+                normal-outline-color: UiSurface.edge;
+                text <=> root.fn-connect-access-code;
+            }
+            RoundedLineEdit {
+                x: 26px + (parent.width - 44px) / 2; y: 190px; width: (parent.width - 44px) / 2; height: 28px;
+                surrounding-background: #f8fafc;
+                normal-outline-color: UiSurface.edge;
+                input-type: InputType.number;
+                text <=> root.fn-connect-totp;
+            }
+            Text { x: 18px; y: 224px; width: parent.width - 36px; height: 18px; text: "连接策略（点击切换）：" + root.fn-connect-strategy; color: #34445a; font-size: 12px; vertical-alignment: center; }
             SettingsButton {
-                x: 18px; y: 192px; width: parent.width - 36px; height: 30px;
-                text: root.fn-connect-strategy == "AUTO" ? "自动选择（局域网→公网→P2P→FN Connect→TURN）"
-                    : root.fn-connect-strategy == "DIRECT_ONLY" ? "仅直连（禁用中继）"
-                    : root.fn-connect-strategy == "FN_CONNECT_RELAY" ? "FN Connect 中继"
+                x: 18px; y: 246px; width: parent.width - 36px; height: 30px;
+                text: root.fn-connect-strategy == "AUTO" ? "自动（P2P 直连 0 流量，失败自动走 NAS 飞牛中继）"
+                    : root.fn-connect-strategy == "DIRECT_ONLY" ? "仅直连（禁用所有中继）"
+                    : root.fn-connect-strategy == "FN_CONNECT_RELAY" ? "强制 NAS 飞牛 FN Connect 中继"
                     : root.fn-connect-strategy == "NATIVE_TURN" ? "原生 TURN 中继"
                     : "原版 CrossDesk 模式（完全关闭飞牛能力）";
                 clicked => {
@@ -3803,27 +3837,27 @@ export component MainWindow inherits Window {
                 }
             }
             SettingsButton {
-                x: 18px; y: 230px; width: (parent.width - 44px) / 2; height: 28px;
-                text: root.fn-connect-prefer-lan ? "局域网优先：开启" : "局域网优先：关闭";
-                clicked => { root.fn-connect-prefer-lan = !root.fn-connect-prefer-lan; }
-            }
-            SettingsButton {
-                x: 26px + (parent.width - 44px) / 2; y: 230px; width: (parent.width - 44px) / 2; height: 28px;
-                text: root.fn-connect-auto-login ? "自动恢复登录：开启" : "自动恢复登录：关闭";
+                x: 18px; y: 284px; width: (parent.width - 44px) / 2; height: 28px;
+                text: root.fn-connect-auto-login ? "自动免密续期：开启" : "自动免密续期：关闭";
                 clicked => { root.fn-connect-auto-login = !root.fn-connect-auto-login; }
             }
+            SettingsButton {
+                x: 26px + (parent.width - 44px) / 2; y: 284px; width: (parent.width - 44px) / 2; height: 28px;
+                text: "退出并恢复原版";
+                clicked => { root.logout-fn-connect(); root.fn-connect-settings-open = false; }
+            }
             Text {
-                x: 18px; y: 264px; width: parent.width - 36px; height: 22px;
-                text: "提示：可随时切回“原版 CrossDesk 模式”或关闭外层开关恢复原版。";
-                color: #64748b; font-size: 11px; vertical-alignment: center; overflow: elide;
+                x: 18px; y: 318px; width: parent.width - 36px; height: 32px;
+                text: "任意外网/内网电脑与手机均可登录同一 NAS 作为私有 CrossDesk 服务器。已登录时密码可留空仅修改策略。";
+                color: #64748b; font-size: 11px; wrap: word-wrap;
             }
             if root.fn-connect-settings-error != "": Text {
-                x: 18px; y: 290px; width: parent.width - 36px; height: 34px;
+                x: 18px; y: 356px; width: parent.width - 36px; height: 36px;
                 text: root.fn-connect-settings-error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
             }
-            SurfaceSeparator { x: 18px; y: parent.height - 62px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }
-            SettingsButton { x: parent.width - 114px; y: parent.height - 48px; width: 92px; primary: true; text: UiStrings.ok; clicked => { if root.save-fn-connect-settings() { root.fn-connect-settings-open = false; } } }
-            SettingsButton { x: parent.width - 124px - self.width; y: parent.height - 48px; width: max(80px, self.label-width); text: UiStrings.cancel; clicked => { root.cancel-fn-connect-settings(); root.fn-connect-settings-open = false; } }
+            SurfaceSeparator { x: 18px; y: parent.height - 60px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }
+            SettingsButton { x: parent.width - 122px; y: parent.height - 46px; width: 104px; primary: true; text: "登录并保存"; clicked => { if root.save-fn-connect-settings() { root.fn-connect-settings-open = false; } } }
+            SettingsButton { x: parent.width - 132px - self.width; y: parent.height - 46px; width: max(80px, self.label-width); text: UiStrings.cancel; clicked => { root.cancel-fn-connect-settings(); root.fn-connect-settings-open = false; } }
         }
     }
 

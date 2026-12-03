@@ -68,6 +68,36 @@ int main() {
   assert(loaded == payload);
   assert(store.Clear());
 
+  // 7. v0.2.0 Direct FN Connect WSS + Cookie + local TURN tunnel & logout/unbind
+  cfg.enabled = true;
+  cfg.strategy = ConnectionStrategy::kAuto;
+  cfg.fn_id = "my-n150-nas";
+  assert(rt2.UpdateConfig(cfg));
+  FnSessionTokens tok;
+  tok.username = "nasadmin";
+  tok.device_id = "cd-win-test";
+  tok.token = "fn-tok-xyz";
+  tok.long_token = "fn-lt-abc";
+  tok.secret_b64 = "c2VjcmV0";
+  tok.access_code_sess = "ac-sess-1";
+  assert(rt2.SaveSessionTokens(tok));
+  assert(rt2.HasActiveSession());
+  assert(rt2.ShouldRunLocalTurnTunnel());
+  auto t4 = rt2.ResolveSignalingTarget("api.crossdesk.cn", 9099);
+  assert(t4.via_fn_connect_bridge);
+  assert(t4.host == "https://my-n150-nas.fnos.net/app/crossdesk/signal/ws");
+  assert(t4.port == 443);
+  assert(t4.ws_cookie.find("mode=relay") != std::string::npos);
+  assert(t4.ws_cookie.find("fnos-token=fn-tok-xyz") != std::string::npos);
+  assert(t4.ws_cookie.find("os-access-code=ac-sess-1") != std::string::npos);
+  assert(rt2.ClearSessionAndDisable());
+  assert(!rt2.HasActiveSession());
+  assert(!rt2.ShouldRunLocalTurnTunnel());
+  auto t5 = rt2.ResolveSignalingTarget("api.crossdesk.cn", 9099);
+  assert(!t5.via_fn_connect_bridge);
+  assert(t5.host == "api.crossdesk.cn");
+  assert(t5.ws_cookie.empty());
+
   std::filesystem::remove_all(tmp);
   std::cout << "ALL C++ DESKTOP FNCONNECT ADAPTER TESTS PASSED!" << std::endl;
   return 0;

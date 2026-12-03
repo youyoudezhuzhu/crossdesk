@@ -18,36 +18,41 @@ import (
 )
 
 const (
-	AppVersion             = "0.1.0"
+	AppVersion             = "0.2.0"
 	UpstreamCrossDeskVer   = "v1.7.8 (commit 1ace8b44)"
 	UpstreamServerCompat   = "v1.1.43 (commit 17804840)"
-	UpstreamMiniRTCCompat  = "commit aa3f9c96"
+	UpstreamMiniRTCCompat  = "fnconnect commit da7429c1"
 )
 
 // NetworkRelayConfig holds administrator-configurable network & relay policies (Section 8.2).
 type NetworkRelayConfig struct {
-	EnableLAN           bool    `json:"enable_lan"`
-	EnablePublic        bool    `json:"enable_public"`
-	EnableNativeTURN    bool    `json:"enable_native_turn"`
-	EnableFNConnect     bool    `json:"enable_fn_connect"`
-	ListenAddr          string  `json:"listen_addr"`
-	SignalPort          int     `json:"signal_port"`
-	CoturnHost          string  `json:"coturn_host"`
-	CoturnPort          int     `json:"coturn_port"`
-	CoturnSecret        string  `json:"coturn_secret,omitempty"`
-	RelayBandwidthMbps  float64 `json:"relay_bandwidth_mbps"`
-	MaxConnsPerDevice   int     `json:"max_conns_per_device"`
-	MaxConcurrentRelays int     `json:"max_concurrent_relays"`
+	EnableLAN           bool     `json:"enable_lan"`
+	EnablePublic        bool     `json:"enable_public"`
+	EnableNativeTURN    bool     `json:"enable_native_turn"`
+	EnableFNConnect     bool     `json:"enable_fn_connect"`
+	ListenAddr          string   `json:"listen_addr"`
+	SignalPort          int      `json:"signal_port"`
+	STUNServers         []string `json:"stun_servers,omitempty"`
+	CoturnHost          string   `json:"coturn_host"`
+	CoturnPort          int      `json:"coturn_port"`
+	CoturnSecret        string   `json:"coturn_secret,omitempty"`
+	RelayBandwidthMbps  float64  `json:"relay_bandwidth_mbps"`
+	MaxConnsPerDevice   int      `json:"max_conns_per_device"`
+	MaxConcurrentRelays int      `json:"max_concurrent_relays"`
 }
 
 func defaultNetworkConfig() NetworkRelayConfig {
 	return NetworkRelayConfig{
-		EnableLAN:           true,
-		EnablePublic:        false,
-		EnableNativeTURN:    true,
-		EnableFNConnect:     true,
-		ListenAddr:          "0.0.0.0",
-		SignalPort:          9099,
+		EnableLAN:        true,
+		EnablePublic:     false,
+		EnableNativeTURN: true,
+		EnableFNConnect:  true,
+		ListenAddr:       "0.0.0.0",
+		SignalPort:       9099,
+		STUNServers: []string{
+			"stun:stun.miwifi.com:3478",
+			"stun:stun.qq.com:3478",
+		},
 		CoturnPort:          3478,
 		RelayBandwidthMbps:  10.0,
 		MaxConnsPerDevice:   2,
@@ -127,28 +132,30 @@ type TrafficCounters struct {
 
 // PersistentState is atomically saved to ${TRIM_PKGVAR}/state.json (0600).
 type PersistentState struct {
-	ServerFingerprint string                    `json:"server_fingerprint"`
-	Network           NetworkRelayConfig        `json:"network"`
-	Devices           map[string]*DeviceRecord  `json:"devices"`
-	History           []SessionRecord           `json:"history"`
-	Traffic           TrafficCounters           `json:"traffic"`
+	ServerFingerprint  string                   `json:"server_fingerprint"`
+	InternalTURNSecret string                   `json:"internal_turn_secret,omitempty"`
+	Network            NetworkRelayConfig       `json:"network"`
+	Devices            map[string]*DeviceRecord `json:"devices"`
+	History            []SessionRecord          `json:"history"`
+	Traffic            TrafficCounters          `json:"traffic"`
 }
 
 // StateStore manages durable server state safely across goroutines.
 type StateStore struct {
-	mu       sync.Mutex
-	path     string
-	state    PersistentState
+	mu    sync.Mutex
+	path  string
+	state PersistentState
 }
 
 func NewStateStore(path string) (*StateStore, error) {
 	st := &StateStore{
 		path: path,
 		state: PersistentState{
-			ServerFingerprint: generateFingerprint(),
-			Network:           defaultNetworkConfig(),
-			Devices:           make(map[string]*DeviceRecord),
-			History:           make([]SessionRecord, 0, 100),
+			ServerFingerprint:  generateFingerprint(),
+			InternalTURNSecret: randomHexBytes(24),
+			Network:            defaultNetworkConfig(),
+			Devices:            make(map[string]*DeviceRecord),
+			History:            make([]SessionRecord, 0, 100),
 			Traffic: TrafficCounters{
 				Daily:   make(map[string]int64),
 				Monthly: make(map[string]int64),
@@ -161,6 +168,12 @@ func NewStateStore(path string) (*StateStore, error) {
 			if err := json.Unmarshal(raw, &loaded); err == nil {
 				if loaded.ServerFingerprint == "" {
 					loaded.ServerFingerprint = st.state.ServerFingerprint
+				}
+				if loaded.InternalTURNSecret == "" {
+					loaded.InternalTURNSecret = st.state.InternalTURNSecret
+				}
+				if len(loaded.Network.STUNServers) == 0 {
+					loaded.Network.STUNServers = defaultNetworkConfig().STUNServers
 				}
 				if loaded.Devices == nil {
 					loaded.Devices = make(map[string]*DeviceRecord)
@@ -183,6 +196,23 @@ func NewStateStore(path string) (*StateStore, error) {
 		}
 	}
 	return st, nil
+}
+
+// EffectiveTURNSecret returns the NAS secret used for in-process TURN-over-WSS HMAC-SHA1 credentials.
+func (s *StateStore) EffectiveTURNSecret() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.InternalTURNSecret == "" {
+		s.state.InternalTURNSecret = randomHexBytes(24)
+		_ = s.saveLocked()
+	}
+	return s.state.InternalTURNSecret
+}
+
+func computeTURNPassword(secret, username string) string {
+	mac := hmac.New(sha1.New, []byte(secret))
+	_, _ = mac.Write([]byte(username))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *StateStore) saveLocked() error {

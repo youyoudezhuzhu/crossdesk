@@ -1316,9 +1316,24 @@ int GuiApplication::Run(bool login_launch) {
                                      "announcement_reads");
   if (!config_center_)
     config_center_ = std::make_unique<ConfigCenter>(cache_path_ + "/config.ini");
-  if (!fn_connect_)
+  if (!fn_connect_) {
     fn_connect_ = std::make_unique<fnconnect::FnConnectRuntime>(
         cache_path_ + "/fn_connect.ini");
+    const auto fn_cfg = fn_connect_->GetConfig();
+    if (fnconnect::IsFnConnectActive(fn_cfg) && fn_cfg.auto_login &&
+        fn_connect_->HasActiveSession()) {
+      const auto probe = fnconnect::FnConnectAuthClient::ProbeCrossDeskIdentity(
+          fn_cfg.fn_id, fn_connect_->GatewayCookieHeader(true), fn_cfg.server_fingerprint);
+      if (probe.code == fnconnect::DiagnosticCode::kFnLoginExpired) {
+        const auto refreshed = fnconnect::FnConnectAuthClient::RefreshWithLongToken(
+            fn_cfg.fn_id, fn_connect_->GetSessionTokens());
+        if (refreshed.ok) {
+          fn_connect_->SaveSessionTokens(refreshed.tokens);
+          LOG_INFO("Refreshed FN Connect session via longToken on startup");
+        }
+      }
+    }
+  }
 #if defined(__linux__) && !defined(__OHOS__)
   if (config_center_->IsIpDirectOnly() &&
       (HeadlessConsole::Instance().active() || std::getenv("CROSSDESK_HEADLESS_ACTIVE"))) {
@@ -1865,13 +1880,24 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   main->set_self_hosted_enabled(enable_self_hosted_);
   if (fn_connect_) {
     const auto fn_cfg = fn_connect_->GetConfig();
+    const auto fn_tok = fn_connect_->GetSessionTokens();
     main->set_fn_connect_enabled(fn_cfg.enabled);
     main->set_fn_connect_fn_id(UiText(fn_cfg.fn_id));
     main->set_fn_connect_lan_address(UiText(fn_cfg.lan_address));
+    main->set_fn_connect_username(UiText(fn_tok.username));
+    main->set_fn_connect_password("");
+    main->set_fn_connect_access_code("");
+    main->set_fn_connect_totp("");
     main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(fn_cfg.strategy)));
     main->set_fn_connect_prefer_lan(fn_cfg.prefer_lan);
     main->set_fn_connect_auto_login(fn_cfg.auto_login);
     main->set_fn_connect_settings_error("");
+    if (fn_connect_->HasActiveSession()) {
+      main->set_fn_connect_login_status(UiText(
+          "已登录：" + fn_tok.username + "@" + fnconnect::NormalizeFnHost(fn_cfg.fn_id)));
+    } else {
+      main->set_fn_connect_login_status(UiText("当前未登录飞牛远程"));
+    }
   }
 #ifdef _WIN32
   // The machine setting can also be changed by the CLI or another admin.
@@ -2366,31 +2392,96 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_save_fn_connect_settings([this, main] {
     if (!fn_connect_) return true;
     auto cfg = fn_connect_->GetConfig();
-    cfg.enabled = main->get_fn_connect_enabled();
     cfg.fn_id = std::string(main->get_fn_connect_fn_id().data());
     cfg.lan_address = std::string(main->get_fn_connect_lan_address().data());
     cfg.strategy = fnconnect::StrategyFromString(
         std::string(main->get_fn_connect_strategy().data()));
     cfg.prefer_lan = main->get_fn_connect_prefer_lan();
     cfg.auto_login = main->get_fn_connect_auto_login();
-    if (cfg.enabled && cfg.strategy != fnconnect::ConnectionStrategy::kUpstreamOriginal &&
-        cfg.fn_id.empty() && cfg.lan_address.empty()) {
-      main->set_fn_connect_settings_error(UiText("请填写 FN ID 或 NAS 局域网地址"));
+
+    const std::string username(main->get_fn_connect_username().data());
+    const std::string password(main->get_fn_connect_password().data());
+    const std::string access_code(main->get_fn_connect_access_code().data());
+    const std::string totp(main->get_fn_connect_totp().data());
+
+    if (cfg.strategy == fnconnect::ConnectionStrategy::kUpstreamOriginal) {
+      cfg.enabled = false;
+      main->set_fn_connect_enabled(false);
+      main->set_fn_connect_settings_error("");
+      fn_connect_->UpdateConfig(cfg);
+      if (fn_turn_tunnel_) fn_turn_tunnel_->Stop();
+      ApplySettingsFromConfig(true);
+      return true;
+    }
+
+    if (cfg.fn_id.empty()) {
+      main->set_fn_connect_settings_error(UiText("请先填写飞牛 FN ID（例如 mynas）"));
       return false;
     }
+
+    if (!password.empty()) {
+      if (username.empty()) {
+        main->set_fn_connect_settings_error(UiText("请填写 NAS 本地账号用户名"));
+        return false;
+      }
+      const auto existing = fn_connect_->GetSessionTokens();
+      const auto auth = fnconnect::FnConnectAuthClient::Login(
+          cfg.fn_id, username, password, access_code, totp, existing.device_id);
+      if (!auth.ok) {
+        main->set_fn_connect_settings_error(UiText(auth.message));
+        return false;
+      }
+      if (!auth.server_fingerprint.empty()) {
+        cfg.server_fingerprint = auth.server_fingerprint;
+      }
+      if (!fn_connect_->SaveSessionTokens(auth.tokens)) {
+        main->set_fn_connect_settings_error(UiText("加密保存飞牛会话凭据失败，请重试"));
+        return false;
+      }
+      main->set_fn_connect_password("");
+      main->set_fn_connect_totp("");
+      main->set_fn_connect_login_status(UiText(
+          "已登录：" + auth.tokens.username + "@" + fnconnect::NormalizeFnHost(cfg.fn_id)));
+    } else if (!fn_connect_->HasActiveSession()) {
+      main->set_fn_connect_settings_error(UiText("首次连接请填写 NAS 本地用户名和密码"));
+      return false;
+    }
+
+    cfg.enabled = true;
+    main->set_fn_connect_enabled(true);
     main->set_fn_connect_settings_error("");
-    return fn_connect_->UpdateConfig(cfg);
+    if (!fn_connect_->UpdateConfig(cfg)) {
+      main->set_fn_connect_settings_error(UiText("保存飞牛配置失败，请检查权限"));
+      return false;
+    }
+    ApplySettingsFromConfig(true);
+    return true;
   });
   main->on_cancel_fn_connect_settings([this, main] {
     main->set_fn_connect_settings_error("");
+    main->set_fn_connect_password("");
+    main->set_fn_connect_totp("");
     if (!fn_connect_) return;
     const auto cfg = fn_connect_->GetConfig();
+    const auto tok = fn_connect_->GetSessionTokens();
     main->set_fn_connect_enabled(cfg.enabled);
     main->set_fn_connect_fn_id(UiText(cfg.fn_id));
     main->set_fn_connect_lan_address(UiText(cfg.lan_address));
+    main->set_fn_connect_username(UiText(tok.username));
     main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(cfg.strategy)));
     main->set_fn_connect_prefer_lan(cfg.prefer_lan);
     main->set_fn_connect_auto_login(cfg.auto_login);
+  });
+  main->on_logout_fn_connect([this, main] {
+    if (fn_turn_tunnel_) fn_turn_tunnel_->Stop();
+    if (fn_connect_) fn_connect_->ClearSessionAndDisable();
+    main->set_fn_connect_enabled(false);
+    main->set_fn_connect_password("");
+    main->set_fn_connect_access_code("");
+    main->set_fn_connect_totp("");
+    main->set_fn_connect_settings_error("");
+    main->set_fn_connect_login_status(UiText("已退出飞牛远程并恢复原版 CrossDesk"));
+    ApplySettingsFromConfig(true);
   });
   main->on_cancel_update([this] {
 #if CROSSDESK_HAS_UPDATER
