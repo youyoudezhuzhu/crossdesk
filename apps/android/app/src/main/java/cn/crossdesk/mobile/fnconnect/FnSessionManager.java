@@ -48,7 +48,7 @@ public final class FnSessionManager {
 
     public String signalingServerUrl() {
         if (!isActiveForSignaling()) return "";
-        return "https://" + FnAuthClient.fnHost(config.fnId) + "/app/crossdesk/signal/ws";
+        return "https://" + FnAuthClient.fnHost(config.fnId) + "/app/crossdeskfnos/signal/ws";
     }
 
     public int signalingServerPort() {
@@ -121,7 +121,7 @@ public final class FnSessionManager {
 
             // Verify CrossDesk for fnOS app is running behind Unified Gateway & pin fingerprint
             String fnBase = "https://" + FnAuthClient.fnHost(nextCfg.fnId);
-            ProbeResult probe = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, nextCfg.serverFingerprint);
+            ProbeResult probe = probeIdentity(fnBase + "/app/crossdeskfnos/api/identity", true, nextCfg.serverFingerprint);
             if (probe.code == FnConnectConfig.DiagnosticCode.OK) {
                 callback.accept(FnConnectConfig.DiagnosticCode.OK,
                         "已登录飞牛 NAS 并连通 CrossDesk 服务端（指纹：" + config.serverFingerprint + "）");
@@ -146,7 +146,7 @@ public final class FnSessionManager {
                 return;
             }
             String fnBase = "https://" + FnAuthClient.fnHost(cfg.fnId);
-            ProbeResult fn = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, cfg.serverFingerprint);
+            ProbeResult fn = probeIdentity(fnBase + "/app/crossdeskfnos/api/identity", true, cfg.serverFingerprint);
             if (fn.code == FnConnectConfig.DiagnosticCode.FN_LOGIN_EXPIRED
                     && cfg.autoLogin && !longToken.isEmpty() && !secretB64.isEmpty()) {
                 FnAuthClient.AuthResult refreshed = FnAuthClient.refreshWithLongToken(
@@ -156,7 +156,7 @@ public final class FnSessionManager {
                     this.longToken = refreshed.longToken;
                     persistQuietly();
                     syncTurnTunnel();
-                    fn = probeIdentity(fnBase + "/app/crossdesk/api/identity", true, cfg.serverFingerprint);
+                    fn = probeIdentity(fnBase + "/app/crossdeskfnos/api/identity", true, cfg.serverFingerprint);
                     if (fn.code == FnConnectConfig.DiagnosticCode.OK) {
                         callback.accept(FnConnectConfig.DiagnosticCode.OK, "FN_CONNECT_REFRESHED");
                         return;

@@ -85,7 +85,7 @@ int main() {
   assert(rt2.ShouldRunLocalTurnTunnel());
   auto t4 = rt2.ResolveSignalingTarget("api.crossdesk.cn", 9099);
   assert(t4.via_fn_connect_bridge);
-  assert(t4.host == "https://my-n150-nas.fnos.net/app/crossdesk/signal/ws");
+  assert(t4.host == "https://my-n150-nas.fnos.net/app/crossdeskfnos/signal/ws");
   assert(t4.port == 443);
   assert(t4.ws_cookie.find("mode=relay") != std::string::npos);
   assert(t4.ws_cookie.find("fnos-token=fn-tok-xyz") != std::string::npos);

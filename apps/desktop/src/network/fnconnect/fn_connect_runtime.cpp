@@ -179,7 +179,7 @@ SignalingTarget FnConnectRuntime::ResolveSignalingTarget(
     }
     cookie += "; fnos-token=" + SanitizeLine(session_.token);
     return SignalingTarget{
-        "https://" + host + "/app/crossdesk/signal/ws",
+        "https://" + host + "/app/crossdeskfnos/signal/ws",
         443,
         true,
         "FN_CONNECT_DIRECT_WSS",

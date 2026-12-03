@@ -5,9 +5,9 @@
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/crossdesk",
+      "gatewayPrefix": "/app/crossdeskfnos",
       "gatewaySocket": "app.sock",
-      "url": "/app/crossdesk",
+      "url": "/app/crossdeskfnos",
       "allUsers": false,
       "control": {
         "accessPerm": "readonly"

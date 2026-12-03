@@ -78,7 +78,7 @@ public final class FnTurnTunnelServer {
         }
         FnWebSocketClient ws = null;
         try {
-            ws = FnWebSocketClient.dial(host, 443, "/app/crossdesk/turn/ws", cookie, 10000, 0);
+            ws = FnWebSocketClient.dial(host, 443, "/app/crossdeskfnos/turn/ws", cookie, 10000, 0);
             final FnWebSocketClient upstream = ws;
             final OutputStream localOut = local.getOutputStream();
 

@@ -476,7 +476,7 @@ FnAuthResult FnConnectAuthClient::ProbeCrossDeskIdentity(
   }
   HttpsResponse hr;
   std::string err;
-  if (!SimpleHttpsRequest(host, "GET", "/app/crossdesk/api/identity", cookie_header, "", &hr, &err)) {
+  if (!SimpleHttpsRequest(host, "GET", "/app/crossdeskfnos/api/identity", cookie_header, "", &hr, &err)) {
     res.code = DiagnosticCode::kFnConnectUnavailable;
     res.message = "无法访问飞牛网关: " + err;
     return res;
@@ -828,7 +828,7 @@ struct FnTurnTunnel::Impl {
     });
 
     websocketpp::lib::error_code ec;
-    auto con = ws_client.get_connection("wss://" + host + ":443/app/crossdesk/turn/ws", ec);
+    auto con = ws_client.get_connection("wss://" + host + ":443/app/crossdeskfnos/turn/ws", ec);
     if (ec || !con) {
       asio::error_code sec;
       local_sock->close(sec);

@@ -25,7 +25,7 @@ import (
 var adminWebFS embed.FS
 
 const (
-	defaultGatewayPrefix = "/app/crossdesk"
+	defaultGatewayPrefix = "/app/crossdeskfnos"
 	maxRelayFrameBytes   = 64 * 1024
 	maxLogHistory        = 400
 )
@@ -219,6 +219,19 @@ func (s *CrossDeskFnServer) dispatch(w http.ResponseWriter, r *http.Request, fro
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "admin console is accessible only through fnOS Unified Gateway"})
 		return
 	}
+
+	// Serve the Admin Console HTML shell on gateway root (contains zero secrets; all data comes from /api/admin/*).
+	if (path == "/" || path == "" || path == "/index.html") && r.Method == http.MethodGet {
+		raw, err := adminWebFS.ReadFile("web/index.html")
+		if err != nil {
+			http.Error(w, "admin ui missing", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(raw)
+		return
+	}
+
 	uid := strings.TrimSpace(r.Header.Get("X-Trim-Userid"))
 	isAdmin := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Trim-Isadmin")), "true")
 	username := strings.TrimSpace(r.Header.Get("X-Trim-Username"))
@@ -228,15 +241,6 @@ func (s *CrossDeskFnServer) dispatch(w http.ResponseWriter, r *http.Request, fro
 	}
 
 	switch {
-	case path == "/" || path == "" || path == "/index.html":
-		raw, err := adminWebFS.ReadFile("web/index.html")
-		if err != nil {
-			http.Error(w, "admin ui missing", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(raw)
-
 	case path == "/api/admin/overview" && r.Method == http.MethodGet:
 		s.handleAdminOverview(w, r, uid, username, isAdmin)
 
@@ -1034,11 +1038,16 @@ func (s *CrossDeskFnServer) kickDevice(devID string) {
 }
 
 func (s *CrossDeskFnServer) stripPrefix(p string) string {
-	if p == s.gatewayPrefix {
-		return "/"
-	}
-	if strings.HasPrefix(p, s.gatewayPrefix+"/") {
-		return strings.TrimPrefix(p, s.gatewayPrefix)
+	for _, pref := range []string{s.gatewayPrefix, "/app/crossdeskfnos", "/app/crossdesk"} {
+		if pref == "" {
+			continue
+		}
+		if p == pref {
+			return "/"
+		}
+		if strings.HasPrefix(p, pref+"/") {
+			return strings.TrimPrefix(p, pref)
+		}
 	}
 	return p
 }

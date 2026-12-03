@@ -1,5 +1,5 @@
 appname=crossdeskfnos
-version=0.2.0
+version=0.2.1
 display_name=CrossDesk 远程桌面服务端
 desc=CrossDesk × FN Connect 飞牛 NAS 原生服务端（兼容上游 CrossDesk 信令、FN Connect 统一网关与媒体中继、MD3 中文管理后台）
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=crossdeskfnos.main
 ctl_stop=true
 checkport=false
 disable_authorization_path=true
-changelog=v0.2.0: Complete private CrossDesk server over FN Connect with exact MiniRTC signaling compatibility, STUN P2P-first ICE config, and in-process RFC 5766 TURN-over-WSS relay (/app/crossdesk/turn/ws) for off-LAN Windows & Android clients.
+changelog=v0.2.1: Fix fnOS Unified Gateway prefix to /app/crossdeskfnos (matching appname per fnOS spec) so the 5-page Admin Console UI and FN Connect WSS endpoints open properly.

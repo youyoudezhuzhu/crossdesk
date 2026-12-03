@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "CrossDesk 管理后台与 FN Connect 远程访问通过飞牛统一网关 (/app/crossdesk) 自动提供。下方端口用于局域网被控电脑直连 NAS（不消耗 FN Connect 流量）。"
+        "helpText": "CrossDesk 管理后台与 FN Connect 远程访问通过飞牛统一网关 (/app/crossdeskfnos) 自动提供。下方端口用于局域网被控电脑直连 NAS（不消耗 FN Connect 流量）。"
       },
       {
         "type": "text",

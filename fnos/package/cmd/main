@@ -7,7 +7,7 @@ PID_FILE="${TRIM_PKGVAR}/app.pid"
 LOG_FILE="${TRIM_PKGVAR}/app.log"
 STATE_FILE="${TRIM_PKGVAR}/state.json"
 ENV_FILE="${TRIM_PKGETC}/server.env"
-GATEWAY_PREFIX="/app/crossdesk"
+GATEWAY_PREFIX="/app/crossdeskfnos"
 
 mkdir -p "${TRIM_PKGVAR}" "${TRIM_PKGETC}" 2>/dev/null || true
 
