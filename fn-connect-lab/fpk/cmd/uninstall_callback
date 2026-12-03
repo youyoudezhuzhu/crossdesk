@@ -1,0 +1,3 @@
+#!/bin/bash
+rm -f "${TRIM_APPDEST}/app.sock" "${TRIM_PKGVAR}/app.pid" 2>/dev/null || true
+exit 0

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -u
+mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}" 2>/dev/null || true
+ENV_FILE="${TRIM_PKGETC}/lab.env"
+PORT="${wizard_lan_tcp_port:-}"
+if [ -n "${PORT}" ] && [[ "${PORT}" =~ ^[0-9]{4,5}$ ]] && [ "${PORT}" -ge 1024 ] && [ "${PORT}" -le 65535 ]; then
+  printf 'LAB_TCP_ADDR="0.0.0.0:%s"\n' "${PORT}" > "${ENV_FILE}"
+else
+  printf 'LAB_TCP_ADDR=""\n' > "${ENV_FILE}"
+fi
+chmod 0600 "${ENV_FILE}" 2>/dev/null || true
+exit 0

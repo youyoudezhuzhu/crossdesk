@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FN Connect Lab · 飞牛远程传输验证控制台</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-alt: #f0f4f9;
+      --border: #dce3ec;
+      --text: #1b2430;
+      --muted: #5a6678;
+      --primary: #1a66ff;
+      --primary-hover: #1352d1;
+      --ok: #137333;
+      --ok-bg: #e6f4ea;
+      --warn: #b06000;
+      --warn-bg: #fef7e0;
+      --err: #c5221f;
+      --err-bg: #fce8e6;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); }
+    .badge.err { background: var(--err-bg); color: var(--err); }
+    main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; display: grid; gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    .metric-label { font-size: 12px; color: var(--muted); }
+    .metric-val { font-size: 22px; font-weight: 600; margin-top: 4px; font-family: var(--mono); }
+    .metric-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select {
+      height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    button {
+      height: 36px;
+      padding: 0 14px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+    button.danger { background: var(--err); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #101824;
+      color: #d8e4f5;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 240px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .mono { font-family: var(--mono); }
+    .note {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-alt);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>FN Connect Lab · 飞牛远程可行性验证控制台</h1>
+      <p>CrossDesk × FN Connect 第三阶段技术验证工具 · 统一网关 Unix Socket 接入</p>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <span id="authBadge" class="badge">检测登录态...</span>
+      <button class="secondary" onclick="refreshAll()">刷新状态</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="grid-4">
+      <div class="card">
+        <div class="metric-label">网关身份 &amp; FN ID</div>
+        <div id="mUser" class="metric-val">-</div>
+        <div id="mFnid" class="metric-sub">FN ID: -</div>
+      </div>
+      <div class="card">
+        <div class="metric-label">活跃 WebSocket / 配对房间</div>
+        <div id="mWS" class="metric-val">0 / 0</div>
+        <div id="mDisc" class="metric-sub">异常断开累计: 0</div>
+      </div>
+      <div class="card">
+        <div class="metric-label">服务端累计流量（估算值）</div>
+        <div id="mTraffic" class="metric-val">0 MB</div>
+        <div id="mTrafficSub" class="metric-sub">入站 0 MB · 出站 0 MB</div>
+      </div>
+      <div class="card">
+        <div class="metric-label">NAS 资源占用</div>
+        <div id="mSys" class="metric-val">-</div>
+        <div id="mUptime" class="metric-sub">运行时间: -</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>1. HTTPS API &amp; 登录态检测</h2>
+        <div class="row">
+          <button onclick="runHttpsEcho()">执行 HTTPS Echo (10次)</button>
+          <button class="secondary" onclick="checkAuth()">校验登录态 / 获取局域网测试令牌</button>
+        </div>
+        <pre id="outHttps">等待执行...</pre>
+      </div>
+
+      <div class="card">
+        <h2>2. WebSocket Echo（文本 + 二进制 RTT / 抖动）</h2>
+        <div class="row">
+          <label>探测次数<input id="echoCount" type="number" value="30" min="5" max="500" style="width:90px" /></label>
+          <label>负载字节<input id="echoSize" type="number" value="1024" min="32" max="32768" style="width:100px" /></label>
+          <button onclick="runWsEcho()">运行二进制 Echo</button>
+        </div>
+        <pre id="outWsEcho">等待执行...</pre>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>3. 持续二进制吞吐量 &amp; 满负载延迟测试</h2>
+      <div class="row">
+        <label>方向
+          <select id="stDir">
+            <option value="down">单向下行 (NAS → 浏览器)</option>
+            <option value="up">单向上行 (浏览器 → NAS)</option>
+            <option value="bi" selected>双向持续收发</option>
+          </select>
+        </label>
+        <label>目标码率 (Mbps)
+          <select id="stMbps">
+            <option value="1">1 Mbps</option>
+            <option value="2">2 Mbps</option>
+            <option value="4" selected>4 Mbps</option>
+            <option value="6">6 Mbps</option>
+            <option value="8">8 Mbps</option>
+            <option value="10">10 Mbps</option>
+            <option value="12">12 Mbps</option>
+          </select>
+        </label>
+        <label>时长 (秒)<input id="stDur" type="number" value="10" min="3" max="300" style="width:90px" /></label>
+        <label>单帧字节<input id="stFrame" type="number" value="1200" min="256" max="32768" style="width:100px" /></label>
+        <button id="btnStream" onclick="runStream()">开始推流测试</button>
+      </div>
+      <div class="note" style="margin-bottom:10px;">
+        提示：浏览器端测试适合快速连通性验证；长时间（30 分钟 / 数小时）、多客户端配对转发及无人值守自动恢复测试请使用配套命令行客户端 <code>fn-connect-lab-client</code>。本页流量统计为应用层估算值，不代表飞牛官方计费数据。
+      </div>
+      <pre id="outStream">等待执行...</pre>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>4. 双客户端配对转发房间（场景 C / 场景 D）</span>
+        <div style="display:flex;gap:8px;">
+          <button onclick="createRoom(true)">创建实时视频房间（满队列丢旧帧）</button>
+          <button class="secondary" onclick="createRoom(false)">创建可靠房间（不丢帧）</button>
+        </div>
+      </h2>
+      <div id="roomSecretBox" class="note" style="display:none;margin-bottom:10px;"></div>
+      <table>
+        <thead>
+          <tr>
+            <th>房间 ID</th>
+            <th>策略</th>
+            <th>Peer A / B</th>
+            <th>A → B 流量 / 帧</th>
+            <th>B → A 流量 / 帧</th>
+            <th>丢帧 (A→B / B→A)</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="roomsBody"><tr><td colspan="7" style="color:var(--muted)">暂无活跃房间</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>5. 服务端诊断日志（已自动脱敏）</span>
+        <div style="display:flex;gap:8px;">
+          <button class="secondary" onclick="loadLogs()">刷新日志</button>
+          <button class="secondary" onclick="exportLogs()">导出日志文件</button>
+        </div>
+      </h2>
+      <pre id="outLogs">加载中...</pre>
+    </section>
+  </main>
+
+  <script>
+    const basePrefix = location.pathname.startsWith('/app/')
+      ? location.pathname.split('/').slice(0, 3).join('/')
+      : '';
+    const api = (p) => `${basePrefix}${p}`;
+    const wsUrl = (p) => `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${basePrefix}${p}`;
+
+    function fmtMB(bytes) { return (bytes / (1024 * 1024)).toFixed(2) + ' MB'; }
+
+    function summarize(arr) {
+      if (!arr.length) return { samples: 0, min: 0, avg: 0, p95: 0, p99: 0, max: 0, jitter: 0 };
+      let sum = 0, jitter = 0;
+      for (let i = 0; i < arr.length; i++) {
+        sum += arr[i];
+        if (i > 0) jitter += (Math.abs(arr[i] - arr[i - 1]) - jitter) / 16;
+      }
+      const s = [...arr].sort((a, b) => a - b);
+      const pct = (p) => s[Math.min(s.length - 1, Math.max(0, Math.ceil(p * s.length) - 1))];
+      return {
+        samples: arr.length,
+        min: +s[0].toFixed(2),
+        avg: +(sum / arr.length).toFixed(2),
+        p95: +pct(0.95).toFixed(2),
+        p99: +pct(0.99).toFixed(2),
+        max: +s[s.length - 1].toFixed(2),
+        jitter: +jitter.toFixed(2)
+      };
+    }
+
+    async function refreshHealth() {
+      try {
+        const res = await fetch(api('/api/health'));
+        const txt = await res.text();
+        if (!res.ok || txt.trim().toLowerCase() === 'invalid token') {
+          document.getElementById('authBadge').className = 'badge err';
+          document.getElementById('authBadge').textContent = '登录态失效，请重新登录 NAS';
+          return;
+        }
+        const d = JSON.parse(txt);
+        document.getElementById('authBadge').className = 'badge';
+        document.getElementById('authBadge').textContent = `已认证 (${d.auth_mode})`;
+        document.getElementById('mUser').textContent = `${d.username || d.user_id} (#${d.user_id})`;
+        document.getElementById('mFnid').textContent = `FN ID: ${d.fn_id || '未从本机读取到'}`;
+        document.getElementById('mWS').textContent = `${d.active_ws} / ${d.active_rooms}`;
+        document.getElementById('mDisc').textContent = `异常断开累计: ${d.total_disconnects}`;
+        document.getElementById('mTraffic').textContent = fmtMB(d.bytes_in + d.bytes_out);
+        document.getElementById('mTrafficSub').textContent = `入站 ${fmtMB(d.bytes_in)} · 出站 ${fmtMB(d.bytes_out)}`;
+        document.getElementById('mSys').textContent = `CPU ${d.cpu_percent}% · ${d.memory_mb} MB`;
+        document.getElementById('mUptime').textContent = `运行时长: ${Math.floor(d.uptime_seconds)} s · Goroutines: ${d.goroutines}`;
+      } catch (e) {
+        document.getElementById('authBadge').className = 'badge err';
+        document.getElementById('authBadge').textContent = '连接异常: ' + e.message;
+      }
+    }
+
+    async function checkAuth() {
+      const out = document.getElementById('outHttps');
+      try {
+        const res = await fetch(api('/api/auth-check'));
+        const d = await res.json();
+        out.textContent = JSON.stringify(d, null, 2);
+      } catch (e) {
+        out.textContent = '错误: ' + e.message;
+      }
+    }
+
+    async function runHttpsEcho() {
+      const out = document.getElementById('outHttps');
+      const rtts = [];
+      const payload = 'X'.repeat(1024);
+      out.textContent = '正在执行 10 次 HTTPS POST /api/echo ...';
+      for (let i = 0; i < 10; i++) {
+        const t0 = performance.now();
+        const res = await fetch(api('/api/echo'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ client_time_ns: Date.now() * 1e6, payload })
+        });
+        if (!res.ok) { out.textContent = `失败 HTTP ${res.status}`; return; }
+        await res.json();
+        rtts.push(performance.now() - t0);
+      }
+      out.textContent = JSON.stringify({ test: 'HTTPS API Echo (1KB)', rtt_ms: summarize(rtts) }, null, 2);
+      refreshHealth();
+    }
+
+    function encodeProbe(seq, payloadLen) {
+      const buf = new ArrayBuffer(32 + payloadLen);
+      const dv = new DataView(buf);
+      dv.setUint32(0, 0x464E434C, false);
+      dv.setUint8(4, 2); // FrameKindProbeReq
+      dv.setBigUint64(8, BigInt(seq), false);
+      dv.setBigInt64(16, BigInt(Math.floor(performance.now() * 1e6)), false);
+      return buf;
+    }
+
+    async function runWsEcho() {
+      const out = document.getElementById('outWsEcho');
+      const count = parseInt(document.getElementById('echoCount').value, 10) || 30;
+      const size = parseInt(document.getElementById('echoSize').value, 10) || 1024;
+      out.textContent = `连接 ${wsUrl('/ws/echo')} ...`;
+      const ws = new WebSocket(wsUrl('/ws/echo'));
+      ws.binaryType = 'arraybuffer';
+      const rtts = [];
+      let seq = 0, sentAt = 0;
+      ws.onopen = () => {
+        seq = 1;
+        sentAt = performance.now();
+        ws.send(encodeProbe(seq, size));
+      };
+      ws.onmessage = () => {
+        rtts.push(performance.now() - sentAt);
+        if (seq < count) {
+          seq++;
+          sentAt = performance.now();
+          ws.send(encodeProbe(seq, size));
+        } else {
+          ws.close(1000, 'done');
+          out.textContent = JSON.stringify({ test: 'WS Binary Echo', payload_bytes: size, rtt_ms: summarize(rtts) }, null, 2);
+          refreshHealth();
+        }
+      };
+      ws.onerror = () => { out.textContent = 'WebSocket 连接失败（请检查统一网关或登录态）'; };
+    }
+
+    async function runStream() {
+      const btn = document.getElementById('btnStream');
+      const out = document.getElementById('outStream');
+      const dir = document.getElementById('stDir').value;
+      const mbps = parseFloat(document.getElementById('stMbps').value);
+      const dur = parseInt(document.getElementById('stDur').value, 10) || 10;
+      const frame = parseInt(document.getElementById('stFrame').value, 10) || 1200;
+      btn.disabled = true;
+      out.textContent = `正在运行 ${dir} @ ${mbps} Mbps (${dur}s)...`;
+
+      const ws = new WebSocket(wsUrl(`/ws/stream?dir=${dir}&mbps=${mbps}&duration=${dur}&frame_bytes=${frame}`));
+      ws.binaryType = 'arraybuffer';
+      let rxBytes = 0, rxFrames = 0, txBytes = 0, txFrames = 0;
+      const probeRtts = [];
+      const pendingProbes = new Map();
+      const tStart = performance.now();
+      let probeTimer = null, txTimer = null, stopTimer = null;
+
+      function finish() {
+        clearInterval(probeTimer);
+        clearInterval(txTimer);
+        clearTimeout(stopTimer);
+        const sec = Math.max(0.001, (performance.now() - tStart) / 1000);
+        out.textContent = JSON.stringify({
+          direction: dir,
+          target_mbps: mbps,
+          duration_sec: +sec.toFixed(2),
+          tx_mbps: +((txBytes * 8) / (sec * 1e6)).toFixed(3),
+          rx_mbps: +((rxBytes * 8) / (sec * 1e6)).toFixed(3),
+          tx_frames: txFrames,
+          rx_frames: rxFrames,
+          estimated_traffic_mb: +((txBytes + rxBytes) / (1024 * 1024)).toFixed(2),
+          full_load_rtt_ms: summarize(probeRtts)
+        }, null, 2);
+        btn.disabled = false;
+        refreshHealth();
+      }
+
+      ws.onopen = () => {
+        let pSeq = 1;
+        probeTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            pendingProbes.set(pSeq, performance.now());
+            ws.send(encodeProbe(pSeq++, 64));
+          }
+        }, 500);
+
+        if (dir === 'up' || dir === 'bi') {
+          const payload = new ArrayBuffer(32 + frame);
+          const dv = new DataView(payload);
+          dv.setUint32(0, 0x464E434C, false);
+          dv.setUint8(4, 1);
+          const bytesPerTick = (mbps * 1e6 / 8) / 50; // 20ms pacing ticks
+          let credit = 0;
+          txTimer = setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            credit += bytesPerTick;
+            while (credit >= payload.byteLength && ws.bufferedAmount < 512 * 1024) {
+              ws.send(payload);
+              txBytes += payload.byteLength;
+              txFrames++;
+              credit -= payload.byteLength;
+            }
+          }, 20);
+        }
+        stopTimer = setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.close(1000, 'done'); }, (dur + 1) * 1000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          if (ev.data.includes('stream_done')) ws.close(1000, 'done');
+          return;
+        }
+        const buf = ev.data;
+        rxBytes += buf.byteLength;
+        rxFrames++;
+        if (buf.byteLength >= 32) {
+          const dv = new DataView(buf);
+          if (dv.getUint32(0, false) === 0x464E434C && dv.getUint8(4) === 3) {
+            const seq = Number(dv.getBigUint64(8, false));
+            if (pendingProbes.has(seq)) {
+              probeRtts.push(performance.now() - pendingProbes.get(seq));
+              pendingProbes.delete(seq);
+            }
+          }
+        }
+      };
+      ws.onclose = finish;
+      ws.onerror = () => { out.textContent = '流测试连接异常'; btn.disabled = false; };
+    }
+
+    async function loadRooms() {
+      const res = await fetch(api('/api/rooms'));
+      if (!res.ok) return;
+      const d = await res.json();
+      const tb = document.getElementById('roomsBody');
+      if (!d.rooms || !d.rooms.length) {
+        tb.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">暂无活跃房间</td></tr>';
+        return;
+      }
+      tb.innerHTML = d.rooms.map(r => `
+        <tr>
+          <td class="mono">${r.id}</td>
+          <td>${r.drop_oldest ? '实时丢旧帧' : '可靠队列'} (Q=${r.queue_depth})</td>
+          <td>${r.peer_a_connected ? 'A在线' : 'A离线'} / ${r.peer_b_connected ? 'B在线' : 'B离线'}</td>
+          <td class="mono">${fmtMB(r.bytes_a_to_b)} / ${r.frames_a_to_b}</td>
+          <td class="mono">${fmtMB(r.bytes_b_to_a)} / ${r.frames_b_to_a}</td>
+          <td class="mono">${r.dropped_a_to_b} / ${r.dropped_b_to_a}</td>
+          <td><button class="danger" style="height:28px;padding:0 10px" onclick="deleteRoom('${r.id}')">关闭</button></td>
+        </tr>`).join('');
+    }
+
+    async function createRoom(dropOldest) {
+      const res = await fetch(api('/api/rooms'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drop_oldest: dropOldest, queue_depth: 128, ttl_seconds: 3600 })
+      });
+      const d = await res.json();
+      if (!res.ok) { alert(d.error || '创建失败'); return; }
+      const box = document.getElementById('roomSecretBox');
+      box.style.display = 'block';
+      box.innerHTML = `已创建房间 <strong class="mono">${d.room.id}</strong> · 令牌（仅显示一次）：<strong class="mono">${d.room.token}</strong>`;
+      loadRooms();
+    }
+
+    async function deleteRoom(id) {
+      await fetch(api('/api/rooms/' + encodeURIComponent(id)), { method: 'DELETE' });
+      loadRooms();
+    }
+
+    async function loadLogs() {
+      const res = await fetch(api('/api/logs'));
+      if (!res.ok) return;
+      const d = await res.json();
+      document.getElementById('outLogs').textContent = (d.logs || [])
+        .slice(-50)
+        .map(l => `${l.time} [${l.level}] ${l.event}: ${l.message}`)
+        .join('\n') || '(暂无日志)';
+    }
+
+    function exportLogs() { window.location.href = api('/api/logs/export'); }
+
+    function refreshAll() { refreshHealth(); loadRooms(); loadLogs(); }
+    refreshAll();
+    setInterval(() => { refreshHealth(); loadRooms(); }, 5000);
+  </script>
+</body>
+</html>

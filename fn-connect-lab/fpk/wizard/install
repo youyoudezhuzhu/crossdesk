@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "网络测试选项（可选）",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "FN Connect Lab 默认通过飞牛统一网关 (/app/fnconnectlab) 安全接入。可选开启局域网直连 TCP 端口（需独立 Bearer 令牌认证）用于场景 A/D 的局域网基准对比测试；留空则仅使用统一网关。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_lan_tcp_port",
+        "label": "局域网对比测试 TCP 端口（可选，留空关闭）",
+        "initValue": "19876",
+        "rules": [
+          {
+            "pattern": "^([0-9]{4,5})?$",
+            "message": "请留空或输入 1024-65535 之间的合法端口号"
+          }
+        ]
+      }
+    ]
+  }
+]

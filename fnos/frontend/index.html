@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrossDesk for fnOS · 远程桌面服务管理后台</title>
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --surface: #ffffff;
+      --surface-variant: #edf1f7;
+      --outline: #d5dce6;
+      --text: #191c20;
+      --muted: #566070;
+      --primary: #1a66ff;
+      --primary-container: #dbe6ff;
+      --on-primary-container: #002b75;
+      --ok: #137333;
+      --ok-bg: #e6f4ea;
+      --err: #c5221f;
+      --err-bg: #fce8e6;
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+    .shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+    @media (max-width: 820px) { .shell { grid-template-columns: 1fr; } aside { display: flex; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--outline); } }
+    aside { background: var(--surface); border-right: 1px solid var(--outline); padding: 18px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .logo { padding: 6px 12px 14px; }
+    .logo h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .logo span { font-size: 12px; color: var(--muted); }
+    .nav-btn { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: none; border-radius: 999px; background: transparent; color: var(--text); font-size: 14px; cursor: pointer; text-align: left; }
+    .nav-btn:hover { background: var(--surface-variant); }
+    .nav-btn.active { background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }
+    main { padding: 22px 26px 40px; max-width: 1180px; width: 100%; }
+    .page { display: none; gap: 16px; flex-direction: column; }
+    .page.active { display: flex; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .card { background: var(--surface); border: 1px solid var(--outline); border-radius: var(--radius); padding: 16px 18px; }
+    .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 22px; font-weight: 600; margin-top: 4px; font-family: var(--mono); }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--outline); }
+    th { font-size: 12px; color: var(--muted); font-weight: 500; }
+    .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500; background: var(--ok-bg); color: var(--ok); }
+    .pill.off { background: var(--surface-variant); color: var(--muted); }
+    .pill.err { background: var(--err-bg); color: var(--err); }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+    label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+    input[type="text"], input[type="number"], input[type="password"] { height: 38px; padding: 0 12px; border: 1px solid var(--outline); border-radius: 10px; font-size: 13px; }
+    button.btn { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid transparent; background: var(--primary); color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; }
+    button.btn.tonal { background: var(--surface-variant); color: var(--text); border-color: var(--outline); }
+    button.btn.danger { background: var(--err); }
+    pre { margin: 0; padding: 12px; background: #101622; color: #dbe6f5; border-radius: 10px; font-family: var(--mono); font-size: 12px; max-height: 280px; overflow: auto; }
+    .mono { font-family: var(--mono); }
+    .note { font-size: 12px; color: var(--muted); background: var(--surface-variant); padding: 10px 12px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside>
+      <div class="logo">
+        <h1>CrossDesk for fnOS</h1>
+        <span id="verTag">加载中...</span>
+      </div>
+      <button class="nav-btn active" onclick="showPage('overview', this)">概览</button>
+      <button class="nav-btn" onclick="showPage('devices', this)">设备管理</button>
+      <button class="nav-btn" onclick="showPage('network', this)">网络与中继</button>
+      <button class="nav-btn" onclick="showPage('sessions', this)">会话与流量</button>
+      <button class="nav-btn" onclick="showPage('settings', this)">设置与诊断</button>
+    </aside>
+
+    <main>
+      <!-- 1. 概览 -->
+      <section id="page-overview" class="page active">
+        <div class="grid-4">
+          <div class="card">
+            <div class="kpi-label">服务与 FN Connect 网关</div>
+            <div id="ovStatus" class="kpi-val">运行中</div>
+            <div id="ovFnid" class="kpi-sub">FN ID: -</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">在线设备 / 已注册</div>
+            <div id="ovDevices" class="kpi-val">0 / 0</div>
+            <div id="ovWS" class="kpi-sub">活跃 WS: 0</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">远控会话 / 中继会话</div>
+            <div id="ovSessions" class="kpi-val">0 / 0</div>
+            <div id="ovTraffic" class="kpi-sub">今日估算流量: 0 MB</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">资源占用</div>
+            <div id="ovMem" class="kpi-val">-</div>
+            <div id="ovUptime" class="kpi-sub">运行时长: -</div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>服务器身份指纹（跨局域网 / FN Connect 一致性校验）</h2>
+          <div class="note">客户端在局域网与 FN Connect 切换时将核验此指纹以防连接到错误或伪造节点：<strong id="ovFp" class="mono">-</strong></div>
+        </div>
+        <div class="card">
+          <h2>最近连接记录 <button class="btn tonal" onclick="loadOverview()">刷新</button></h2>
+          <table>
+            <thead><tr><th>会话 ID</th><th>被控端</th><th>控制端</th><th>信令路径</th><th>媒体路径</th><th>结束时间</th></tr></thead>
+            <tbody id="ovRecent"><tr><td colspan="6" style="color:var(--muted)">暂无记录</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. 设备管理 -->
+      <section id="page-devices" class="page">
+        <div class="card">
+          <h2>设备管理 <button class="btn tonal" onclick="loadDevices()">刷新列表</button></h2>
+          <table>
+            <thead><tr><th>设备名</th><th>设备 ID</th><th>系统 / 版本</th><th>状态</th><th>接入方式</th><th>授权</th><th>备注</th><th>操作</th></tr></thead>
+            <tbody id="devBody"><tr><td colspan="8" style="color:var(--muted)">暂无设备</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 3. 网络与中继 -->
+      <section id="page-network" class="page">
+        <div class="card">
+          <h2>网络接入与中继策略配置</h2>
+          <div class="form-grid" style="margin-bottom:14px;">
+            <label class="check"><input id="cfgLan" type="checkbox" /> 启用局域网直连信令</label>
+            <label class="check"><input id="cfgPub" type="checkbox" /> 启用公网直连信令</label>
+            <label class="check"><input id="cfgTurn" type="checkbox" /> 启用原生 TURN 中继下发</label>
+            <label class="check"><input id="cfgFnc" type="checkbox" /> 启用 FN Connect 网关与中继</label>
+          </div>
+          <div class="form-grid">
+            <label class="field">监听地址<input id="cfgListen" type="text" placeholder="0.0.0.0" /></label>
+            <label class="field">直连信令端口<input id="cfgPort" type="number" /></label>
+            <label class="field">中继单会话带宽上限 (Mbps)<input id="cfgMbps" type="number" step="0.5" /></label>
+            <label class="field">单设备连接限制<input id="cfgPerDev" type="number" /></label>
+            <label class="field">最大并发中继会话数<input id="cfgMaxRelays" type="number" /></label>
+            <label class="field">外部 Coturn 主机（可选）<input id="cfgTurnHost" type="text" placeholder="turn.example.com" /></label>
+            <label class="field">Coturn 端口<input id="cfgTurnPort" type="number" /></label>
+            <label class="field">Coturn 共享密钥（留空保持不变）<input id="cfgTurnSec" type="password" /></label>
+          </div>
+          <div style="margin-top:16px;display:flex;gap:10px;align-items:center;">
+            <button class="btn" onclick="saveNetwork()">保存网络与中继配置</button>
+            <span id="cfgMsg" style="font-size:13px;color:var(--muted)"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 会话与流量 -->
+      <section id="page-sessions" class="page">
+        <div class="grid-4">
+          <div class="card"><div class="kpi-label">当日中继流量（服务端估算）</div><div id="trToday" class="kpi-val">0 MB</div><div class="kpi-sub">非飞牛官方计费数据</div></div>
+          <div class="card"><div class="kpi-label">当月中继流量（服务端估算）</div><div id="trMonth" class="kpi-val">0 MB</div><div class="kpi-sub">请以飞牛会员中心为准</div></div>
+        </div>
+        <div class="card">
+          <h2>当前活跃会话 <button class="btn tonal" onclick="loadSessions()">刷新</button></h2>
+          <table>
+            <thead><tr><th>会话 ID</th><th>被控端</th><th>控制端</th><th>连接方式</th><th>开始时间</th><th>上行 / 下行（估算）</th></tr></thead>
+            <tbody id="sessActive"><tr><td colspan="6" style="color:var(--muted)">暂无活跃会话</td></tr></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>历史会话记录</h2>
+          <table>
+            <thead><tr><th>会话 ID</th><th>被控端</th><th>控制端</th><th>媒体路径</th><th>上行 / 下行（估算）</th><th>结束时间</th></tr></thead>
+            <tbody id="sessHist"><tr><td colspan="6" style="color:var(--muted)">暂无历史会话</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 5. 设置与诊断 -->
+      <section id="page-settings" class="page">
+        <div class="card">
+          <h2>连通性诊断、版本与数据备份</h2>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <button class="btn" onclick="runDiag()">运行网络与网关诊断</button>
+            <button class="btn tonal" onclick="location.href=api('/api/admin/backup')">导出配置与设备备份 (JSON)</button>
+            <button class="btn tonal" onclick="location.href=api('/api/admin/logs/export')">导出脱敏日志</button>
+          </div>
+          <pre id="diagOut">点击“运行网络与网关诊断”检查统一网关、FN ID 与服务状态...</pre>
+        </div>
+        <div class="card">
+          <h2>运行日志（已自动脱敏） <button class="btn tonal" onclick="loadLogs()">刷新</button></h2>
+          <pre id="logsOut">加载中...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const basePrefix = location.pathname.startsWith('/app/') ? location.pathname.split('/').slice(0, 3).join('/') : '';
+    const api = (p) => `${basePrefix}${p}`;
+    const fmtMB = (b) => ((b || 0) / (1024 * 1024)).toFixed(2) + ' MB';
+
+    function showPage(name, btn) {
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('page-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (name === 'overview') loadOverview();
+      if (name === 'devices') loadDevices();
+      if (name === 'network') loadNetwork();
+      if (name === 'sessions') loadSessions();
+      if (name === 'settings') { runDiag(); loadLogs(); }
+    }
+
+    async function loadOverview() {
+      const r = await fetch(api('/api/admin/overview'));
+      if (!r.ok) return;
+      const d = await r.json();
+      document.getElementById('verTag').textContent = `v${d.app_version} · ${d.upstream_crossdesk}`;
+      document.getElementById('ovFnid').textContent = `FN ID: ${d.fn_id || '未从本机读取到'}`;
+      document.getElementById('ovDevices').textContent = `${d.devices_online} / ${d.devices_total}`;
+      document.getElementById('ovWS').textContent = `活跃连接: ${d.active_ws}`;
+      document.getElementById('ovSessions').textContent = `${d.active_sessions} / ${d.active_relays}`;
+      document.getElementById('ovTraffic').textContent = `今日估算: ${fmtMB(d.traffic_today_est)}`;
+      document.getElementById('ovMem').textContent = `${d.memory_mb} MB`;
+      document.getElementById('ovUptime').textContent = `运行 ${Math.floor(d.uptime_seconds)}s · ${d.goroutines} goroutines`;
+      document.getElementById('ovFp').textContent = d.server_fingerprint;
+      const tb = document.getElementById('ovRecent');
+      tb.innerHTML = (d.recent_sessions && d.recent_sessions.length)
+        ? d.recent_sessions.map(s => `<tr><td class="mono">${s.id}</td><td class="mono">${s.host_id}</td><td class="mono">${s.guest_id}</td><td>${s.signal_path}</td><td>${s.media_path}</td><td>${s.ended_at || '-'}</td></tr>`).join('')
+        : '<tr><td colspan="6" style="color:var(--muted)">暂无记录</td></tr>';
+    }
+
+    async function loadDevices() {
+      const r = await fetch(api('/api/admin/devices'));
+      if (!r.ok) return;
+      const d = await r.json();
+      const tb = document.getElementById('devBody');
+      tb.innerHTML = (d.devices && d.devices.length)
+        ? d.devices.map(dev => `<tr>
+            <td>${dev.name}</td>
+            <td class="mono">${dev.id}</td>
+            <td>${dev.os || '-'} ${dev.client_version || ''}</td>
+            <td><span class="pill ${dev.online ? '' : 'off'}">${dev.online ? '在线' : '离线'}</span></td>
+            <td>${dev.access_path || '-'}</td>
+            <td><span class="pill ${dev.authorized ? '' : 'err'}">${dev.authorized ? '已授权' : '已撤销'}</span></td>
+            <td>${dev.note || '-'}</td>
+            <td style="display:flex;gap:6px;">
+              <button class="btn tonal" style="height:28px;padding:0 10px" onclick="toggleAuth('${dev.id}', ${!dev.authorized})">${dev.authorized ? '撤销' : '恢复'}</button>
+              <button class="btn danger" style="height:28px;padding:0 10px" onclick="delDev('${dev.id}')">删除</button>
+            </td>
+          </tr>`).join('')
+        : '<tr><td colspan="8" style="color:var(--muted)">暂无注册设备</td></tr>';
+    }
+
+    async function toggleAuth(id, auth) {
+      await fetch(api('/api/admin/devices/' + encodeURIComponent(id)), {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ authorized: auth })
+      });
+      loadDevices();
+    }
+
+    async function delDev(id) {
+      if (!confirm('确认删除设备 ' + id + '？')) return;
+      await fetch(api('/api/admin/devices/' + encodeURIComponent(id)), { method: 'DELETE' });
+      loadDevices();
+    }
+
+    async function loadNetwork() {
+      const r = await fetch(api('/api/admin/network'));
+      if (!r.ok) return;
+      const { network: c } = await r.json();
+      document.getElementById('cfgLan').checked = c.enable_lan;
+      document.getElementById('cfgPub').checked = c.enable_public;
+      document.getElementById('cfgTurn').checked = c.enable_native_turn;
+      document.getElementById('cfgFnc').checked = c.enable_fn_connect;
+      document.getElementById('cfgListen').value = c.listen_addr || '0.0.0.0';
+      document.getElementById('cfgPort').value = c.signal_port || 9099;
+      document.getElementById('cfgMbps').value = c.relay_bandwidth_mbps || 10;
+      document.getElementById('cfgPerDev').value = c.max_conns_per_device || 2;
+      document.getElementById('cfgMaxRelays').value = c.max_concurrent_relays || 16;
+      document.getElementById('cfgTurnHost').value = c.coturn_host || '';
+      document.getElementById('cfgTurnPort').value = c.coturn_port || 3478;
+    }
+
+    async function saveNetwork() {
+      const payload = {
+        enable_lan: document.getElementById('cfgLan').checked,
+        enable_public: document.getElementById('cfgPub').checked,
+        enable_native_turn: document.getElementById('cfgTurn').checked,
+        enable_fn_connect: document.getElementById('cfgFnc').checked,
+        listen_addr: document.getElementById('cfgListen').value,
+        signal_port: parseInt(document.getElementById('cfgPort').value, 10) || 9099,
+        relay_bandwidth_mbps: parseFloat(document.getElementById('cfgMbps').value) || 10,
+        max_conns_per_device: parseInt(document.getElementById('cfgPerDev').value, 10) || 2,
+        max_concurrent_relays: parseInt(document.getElementById('cfgMaxRelays').value, 10) || 16,
+        coturn_host: document.getElementById('cfgTurnHost').value.trim(),
+        coturn_port: parseInt(document.getElementById('cfgTurnPort').value, 10) || 3478,
+        coturn_secret: document.getElementById('cfgTurnSec').value.trim()
+      };
+      const r = await fetch(api('/api/admin/network'), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+      });
+      document.getElementById('cfgMsg').textContent = r.ok ? '已保存（部分端口变更需重启应用生效）' : '保存失败（需管理员权限）';
+    }
+
+    async function loadSessions() {
+      const r = await fetch(api('/api/admin/sessions'));
+      if (!r.ok) return;
+      const d = await r.json();
+      document.getElementById('trToday').textContent = fmtMB(d.traffic_today_est);
+      document.getElementById('trMonth').textContent = fmtMB(d.traffic_month_est);
+      document.getElementById('sessActive').innerHTML = (d.active_sessions && d.active_sessions.length)
+        ? d.active_sessions.map(s => `<tr><td class="mono">${s.id}</td><td class="mono">${s.host_id}</td><td class="mono">${s.guest_id}</td><td>${s.signal_path} / ${s.media_path}</td><td>${s.started_at}</td><td class="mono">${fmtMB(s.bytes_up)} / ${fmtMB(s.bytes_down)}</td></tr>`).join('')
+        : '<tr><td colspan="6" style="color:var(--muted)">暂无活跃会话</td></tr>';
+      document.getElementById('sessHist').innerHTML = (d.history && d.history.length)
+        ? d.history.map(s => `<tr><td class="mono">${s.id}</td><td class="mono">${s.host_id}</td><td class="mono">${s.guest_id}</td><td>${s.media_path}</td><td class="mono">${fmtMB(s.bytes_up)} / ${fmtMB(s.bytes_down)}</td><td>${s.ended_at || '-'}</td></tr>`).join('')
+        : '<tr><td colspan="6" style="color:var(--muted)">暂无历史会话</td></tr>';
+    }
+
+    async function runDiag() {
+      const r = await fetch(api('/api/admin/diagnostics'));
+      document.getElementById('diagOut').textContent = JSON.stringify(await r.json(), null, 2);
+    }
+
+    async function loadLogs() {
+      const r = await fetch(api('/api/admin/logs'));
+      if (!r.ok) return;
+      const d = await r.json();
+      document.getElementById('logsOut').textContent = (d.logs || []).slice(-80).map(l => `${l.time} [${l.level}] ${l.event}: ${l.message}`).join('\n') || '(暂无日志)';
+    }
+
+    loadOverview();
+    setInterval(loadOverview, 6000);
+  </script>
+</body>
+</html>

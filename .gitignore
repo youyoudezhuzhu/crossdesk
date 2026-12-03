@@ -16,3 +16,16 @@ xcuserdata/
 
 # CLI npm dependencies
 node_modules/
+
+# CrossDesk x FN Connect build artifacts & local credentials
+fn-connect-lab/dist/
+fn-connect-lab/.staging/
+fnos/dist/
+fnos/.staging/
+network-adapters/dist/
+*.enc
+.store.key
+.fn_cred.key
+lab.token
+lab.env
+server.env

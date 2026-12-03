@@ -1,0 +1,84 @@
+#!/bin/bash
+set -u
+
+APP_BIN="${TRIM_APPDEST}/bin/crossdesk-fnos-server"
+SOCK_PATH="${TRIM_APPDEST}/app.sock"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+LOG_FILE="${TRIM_PKGVAR}/app.log"
+STATE_FILE="${TRIM_PKGVAR}/state.json"
+ENV_FILE="${TRIM_PKGETC}/server.env"
+GATEWAY_PREFIX="/app/crossdesk"
+
+mkdir -p "${TRIM_PKGVAR}" "${TRIM_PKGETC}" 2>/dev/null || true
+
+log_msg() { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}"; }
+read_pid() { [ -f "${PID_FILE}" ] && head -n 1 "${PID_FILE}" | tr -d '[:space:]'; }
+is_running() { local p; p="$(read_pid)"; [ -n "${p}" ] && kill -0 "${p}" 2>/dev/null; }
+
+start_app() {
+  if is_running; then return 0; fi
+  if [ ! -x "${APP_BIN}" ]; then
+    echo "Missing binary: ${APP_BIN}" > "${TRIM_TEMP_LOGFILE}"
+    return 1
+  fi
+  CD_DIRECT_ADDR="0.0.0.0:9099"
+  if [ -f "${ENV_FILE}" ]; then
+    # shellcheck disable=SC1090
+    . "${ENV_FILE}"
+  fi
+  rm -f "${SOCK_PATH}" "${PID_FILE}"
+  log_msg "Starting CrossDesk for fnOS (${TRIM_APPVER:-0.1.0}) sock=${SOCK_PATH} direct=${CD_DIRECT_ADDR}"
+  "${APP_BIN}" \
+    --socket "${SOCK_PATH}" \
+    --direct-addr "${CD_DIRECT_ADDR}" \
+    --state "${STATE_FILE}" \
+    --prefix "${GATEWAY_PREFIX}" \
+    >> "${LOG_FILE}" 2>&1 &
+  local pid="$!"
+  echo "${pid}" > "${PID_FILE}"
+  local i=0
+  while [ "${i}" -lt 30 ]; do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      echo "CrossDesk for fnOS failed to start; inspect ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}"
+      rm -f "${PID_FILE}"
+      return 1
+    fi
+    [ -S "${SOCK_PATH}" ] && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 0
+}
+
+stop_app() {
+  local pid; pid="$(read_pid)"
+  if [ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null; then
+    rm -f "${PID_FILE}" "${SOCK_PATH}"
+    return 0
+  fi
+  log_msg "Stopping CrossDesk for fnOS (pid=${pid})"
+  kill -TERM "${pid}" 2>/dev/null || true
+  local i=0
+  while [ "${i}" -lt 50 ]; do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      rm -f "${PID_FILE}" "${SOCK_PATH}"
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill -KILL "${pid}" 2>/dev/null || true
+  rm -f "${PID_FILE}" "${SOCK_PATH}"
+  return 0
+}
+
+case "${1:-}" in
+  start) start_app; exit $? ;;
+  stop) stop_app; exit $? ;;
+  status)
+    if is_running; then exit 0; fi
+    rm -f "${PID_FILE}"
+    exit 3
+    ;;
+  *) echo "Unknown command: ${1:-}" > "${TRIM_TEMP_LOGFILE}"; exit 1 ;;
+esac

@@ -1,0 +1,30 @@
+{
+  "scenario": "relay-pair-a",
+  "endpoint": "http://127.0.0.1:19876",
+  "transport_mode": "lan-tcp",
+  "direction": "role-a",
+  "target_mbps": 6,
+  "duration_sec": 3.001122263,
+  "bytes_sent": 2251568,
+  "bytes_received": 704,
+  "frames_sent": 1838,
+  "frames_received": 11,
+  "frames_dropped": 0,
+  "tx_mbps": 6.002,
+  "rx_mbps": 0.002,
+  "estimated_total_mb": 2.148,
+  "latency": {
+    "samples": 11,
+    "min_ms": 0.441,
+    "avg_ms": 0.785,
+    "p50_ms": 0.694,
+    "p95_ms": 1.509,
+    "p99_ms": 1.509,
+    "max_ms": 1.509,
+    "jitter_ms": 0.182
+  },
+  "disconnects": 0,
+  "started_at": "2026-12-03T00:14:54.611384549Z",
+  "finished_at": "2026-12-03T00:14:57.612710013Z",
+  "notes": "Estimated client-side transfer bytes; actual FN Connect billing quota should be compared in Feiniu Member Center."
+}

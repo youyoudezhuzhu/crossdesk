@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "fnconnectlab.main": {
+      "title": "FN Connect Lab",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/fnconnectlab",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fnconnectlab",
+      "allUsers": true
+    }
+  }
+}

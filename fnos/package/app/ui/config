@@ -1,0 +1,17 @@
+{
+  ".url": {
+    "crossdeskfnos.main": {
+      "title": "CrossDesk 服务端",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/crossdesk",
+      "gatewaySocket": "app.sock",
+      "url": "/app/crossdesk",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      }
+    }
+  }
+}

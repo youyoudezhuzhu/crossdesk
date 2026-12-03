@@ -1,0 +1,11 @@
+#!/bin/bash
+set -u
+mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}" 2>/dev/null || true
+PORT="${wizard_signal_port:-9099}"
+if [[ "${PORT}" =~ ^[0-9]{4,5}$ ]] && [ "${PORT}" -ge 1024 ] && [ "${PORT}" -le 65535 ]; then
+  printf 'CD_DIRECT_ADDR="0.0.0.0:%s"\n' "${PORT}" > "${TRIM_PKGETC}/server.env"
+else
+  printf 'CD_DIRECT_ADDR="0.0.0.0:9099"\n' > "${TRIM_PKGETC}/server.env"
+fi
+chmod 0600 "${TRIM_PKGETC}/server.env" 2>/dev/null || true
+exit 0

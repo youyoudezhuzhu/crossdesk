@@ -1,0 +1,19 @@
+[
+  {
+    "stepTitle": "网络测试选项",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_lan_tcp_port",
+        "label": "局域网对比测试 TCP 端口（可选，留空关闭）",
+        "initValue": "19876",
+        "rules": [
+          {
+            "pattern": "^([0-9]{4,5})?$",
+            "message": "请留空或输入 1024-65535 之间的合法端口号"
+          }
+        ]
+      }
+    ]
+  }
+]
