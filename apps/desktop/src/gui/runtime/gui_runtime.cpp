@@ -308,6 +308,18 @@ int GuiRuntime::CreateConnectionPeer() {
     params_.user_id = client_id_with_password_;
   }
 
+  if (fn_connect_) {
+    const auto fn_target = fn_connect_->ResolveSignalingTarget(
+        signal_server_ip, signal_server_port);
+    if (fn_target.via_fn_connect_bridge) {
+      signal_server_ip = fn_target.host;
+      signal_server_port = fn_target.port;
+      LOG_INFO("Routing signaling through FN Connect adapter ({}:{}, path={})",
+               signal_server_ip, signal_server_port,
+               fn_target.active_path_label);
+    }
+  }
+
   const bool self_hosted = config_center_->IsSelfHosted();
   const std::string pending_identity =
       settings_.PendingPasswordChangeIdentity(

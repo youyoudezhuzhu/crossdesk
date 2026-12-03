@@ -1316,6 +1316,9 @@ int GuiApplication::Run(bool login_launch) {
                                      "announcement_reads");
   if (!config_center_)
     config_center_ = std::make_unique<ConfigCenter>(cache_path_ + "/config.ini");
+  if (!fn_connect_)
+    fn_connect_ = std::make_unique<fnconnect::FnConnectRuntime>(
+        cache_path_ + "/fn_connect.ini");
 #if defined(__linux__) && !defined(__OHOS__)
   if (config_center_->IsIpDirectOnly() &&
       (HeadlessConsole::Instance().active() || std::getenv("CROSSDESK_HEADLESS_ACTIVE"))) {
@@ -1860,6 +1863,16 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   }
   main->set_force_relay_enabled(config_center_->IsForceRelay());
   main->set_self_hosted_enabled(enable_self_hosted_);
+  if (fn_connect_) {
+    const auto fn_cfg = fn_connect_->GetConfig();
+    main->set_fn_connect_enabled(fn_cfg.enabled);
+    main->set_fn_connect_fn_id(UiText(fn_cfg.fn_id));
+    main->set_fn_connect_lan_address(UiText(fn_cfg.lan_address));
+    main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(fn_cfg.strategy)));
+    main->set_fn_connect_prefer_lan(fn_cfg.prefer_lan);
+    main->set_fn_connect_auto_login(fn_cfg.auto_login);
+    main->set_fn_connect_settings_error("");
+  }
 #ifdef _WIN32
   // The machine setting can also be changed by the CLI or another admin.
   enable_autostart_ = config_center_->IsEnableAutostart();
@@ -2349,6 +2362,35 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     main->set_server_port(signal_port > 0
                                    ? UiText(std::to_string(signal_port))
                                    : slint::SharedString{});
+  });
+  main->on_save_fn_connect_settings([this, main] {
+    if (!fn_connect_) return true;
+    auto cfg = fn_connect_->GetConfig();
+    cfg.enabled = main->get_fn_connect_enabled();
+    cfg.fn_id = std::string(main->get_fn_connect_fn_id().data());
+    cfg.lan_address = std::string(main->get_fn_connect_lan_address().data());
+    cfg.strategy = fnconnect::StrategyFromString(
+        std::string(main->get_fn_connect_strategy().data()));
+    cfg.prefer_lan = main->get_fn_connect_prefer_lan();
+    cfg.auto_login = main->get_fn_connect_auto_login();
+    if (cfg.enabled && cfg.strategy != fnconnect::ConnectionStrategy::kUpstreamOriginal &&
+        cfg.fn_id.empty() && cfg.lan_address.empty()) {
+      main->set_fn_connect_settings_error(UiText("请填写 FN ID 或 NAS 局域网地址"));
+      return false;
+    }
+    main->set_fn_connect_settings_error("");
+    return fn_connect_->UpdateConfig(cfg);
+  });
+  main->on_cancel_fn_connect_settings([this, main] {
+    main->set_fn_connect_settings_error("");
+    if (!fn_connect_) return;
+    const auto cfg = fn_connect_->GetConfig();
+    main->set_fn_connect_enabled(cfg.enabled);
+    main->set_fn_connect_fn_id(UiText(cfg.fn_id));
+    main->set_fn_connect_lan_address(UiText(cfg.lan_address));
+    main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(cfg.strategy)));
+    main->set_fn_connect_prefer_lan(cfg.prefer_lan);
+    main->set_fn_connect_auto_login(cfg.auto_login);
   });
   main->on_cancel_update([this] {
 #if CROSSDESK_HAS_UPDATER
@@ -5750,6 +5792,13 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   video_encode_format_button_value_ = std::clamp(
       main->get_codec_index(), 0, static_cast<int>(ConfigCenter::VIDEO_ENCODE_FORMAT::AV1));
   enable_self_hosted_ = main->get_self_hosted_enabled();
+  if (fn_connect_) {
+    auto fn_cfg = fn_connect_->GetConfig();
+    if (fn_cfg.enabled != main->get_fn_connect_enabled()) {
+      fn_cfg.enabled = main->get_fn_connect_enabled();
+      fn_connect_->UpdateConfig(fn_cfg);
+    }
+  }
 #if !defined(__OHOS__)
   enable_autostart_ = main->get_autostart_enabled();
 #endif

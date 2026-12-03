@@ -1,0 +1,282 @@
+name: CrossDesk FN Connect 3-Platform Release (Win + Android + fnOS)
+
+on:
+  push:
+    tags:
+      - "fnconnect-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag name (e.g. fnconnect-v0.1.0)"
+        required: true
+        default: "fnconnect-v0.1.0"
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  XMAKE_MIN_VERSION: "3.1.1"
+
+jobs:
+  prepare-version:
+    name: Resolve Version & Release Tag
+    runs-on: ubuntu-24.04
+    outputs:
+      desktop_version: ${{ steps.ver.outputs.desktop_version }}
+      release_tag: ${{ steps.ver.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: ver
+        shell: bash
+        run: |
+          BASE_VER="$(python3 scripts/version.py show desktop --field version)"
+          BUILD_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          DESKTOP_VER="v${BASE_VER}-${BUILD_DATE}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            REL_TAG="${GITHUB_REF_NAME}"
+          else
+            REL_TAG="${{ inputs.release_tag }}"
+          fi
+          echo "desktop_version=${DESKTOP_VER}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+
+  build-fnos-and-adapters:
+    name: Build fnOS FPKs (x86 + arm) & Bridge/Lab Tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.3"
+
+      - name: Run Go race tests & Desktop C++17 adapter unit tests
+        run: |
+          (cd fn-connect-lab && go test -race ./...)
+          (cd network-adapters && go test -race ./...)
+          (cd fnos/backend && go test -race ./...)
+          g++ -std=c++17 -Wall -Wextra -Werror \
+            -Iapps/desktop/src/network/fnconnect \
+            apps/desktop/src/network/fnconnect/fn_connect_config.cpp \
+            apps/desktop/src/network/fnconnect/fn_connect_runtime.cpp \
+            tests/cpp/fn_connect_adapter_test.cpp \
+            -o /tmp/fn_connect_adapter_test
+          /tmp/fn_connect_adapter_test
+
+      - name: Download & verify official fnpack 1.3.3
+        run: |
+          mkdir -p /tmp/tools
+          curl -fsSL -o /tmp/tools/fnpack-1.3.3 https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64
+          echo "1464d6aa9b995ebecb263c5ec60f0f4a7cbf45e0ce887836755fd65abd647d1e  /tmp/tools/fnpack-1.3.3" | sha256sum -c -
+          chmod +x /tmp/tools/fnpack-1.3.3
+
+      - name: Build CrossDesk for fnOS & FN Connect Lab FPKs
+        run: |
+          FNPACK_BIN=/tmp/tools/fnpack-1.3.3 bash fnos/package/build_fpk.sh
+          FNPACK_BIN=/tmp/tools/fnpack-1.3.3 bash fn-connect-lab/fpk/build_fpk.sh
+
+      - name: Build fnconnect-bridge binaries
+        working-directory: network-adapters
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/fnconnect-bridge-windows-amd64.exe ./cmd/fnconnect-bridge
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/fnconnect-bridge-linux-amd64 ./cmd/fnconnect-bridge
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/fnconnect-bridge-linux-arm64 ./cmd/fnconnect-bridge
+
+      - name: Upload fnOS & adapter release assets
+        uses: actions/upload-artifact@v6
+        with:
+          name: fnos-and-adapters
+          path: |
+            fnos/dist/crossdeskfnos-*.fpk
+            fn-connect-lab/dist/fnconnectlab-*.fpk
+            fn-connect-lab/dist/fn-connect-lab-client-windows-amd64.exe
+            fn-connect-lab/dist/fn-connect-lab-client-linux-amd64
+            fn-connect-lab/dist/fn-connect-lab-client-linux-arm64
+            network-adapters/dist/fnconnect-bridge-windows-amd64.exe
+            network-adapters/dist/fnconnect-bridge-linux-amd64
+            network-adapters/dist/fnconnect-bridge-linux-arm64
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (arm64)
+    uses: ./.github/workflows/build-android.yml
+    with:
+      patch: "0"
+
+  build-windows-x64:
+    name: Build Windows x64 (Installer + Portable)
+    needs: prepare-version
+    runs-on: windows-2022
+    env:
+      VERSION_NUM: ${{ needs.prepare-version.outputs.desktop_version }}
+      XMAKE_GLOBALDIR: D:\xmake_global
+    steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: "${{ runner.os }}-xmake-deps-fnconnect-${{ github.run_id }}"
+          restore-keys: |
+            ${{ runner.os }}-xmake-deps-fnconnect-
+            ${{ runner.os }}-xmake-deps-intel-
+
+      - uses: actions/checkout@v5
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: Prepare CUDA dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          xmake repo -u
+          xmake create cuda
+          Push-Location cuda
+          xmake g --theme=plain
+          $cudaPath = ""
+          $packagesPath = "D:\xmake_global\.xmake\packages"
+          if (Test-Path $packagesPath) {
+              try {
+                  $info = xmake require --info "cuda 12.6.3" 2>$null
+                  if ($null -ne $info -and $info -ne "") {
+                      $cudaPath = (($info | Select-String installdir).ToString() -replace '.*installdir:\s*','').Trim()
+                  }
+              } catch {}
+          }
+          if ($cudaPath -eq "") {
+              xmake require -vy "cuda 12.6.3"
+              $info = xmake require --info "cuda 12.6.3"
+              $cudaPath = (($info | Select-String installdir).ToString() -replace '.*installdir:\s*','').Trim()
+          }
+          echo "CUDA_PATH=$cudaPath" >> $env:GITHUB_ENV
+          Pop-Location
+
+      - name: Prepare NSIS plugins
+        shell: powershell
+        run: |
+          $url = "https://github.com/DigitalMediaServer/NSIS-INetC-plugin/releases/download/v1.0.5.7/InetC.zip"
+          $out = "$env:RUNNER_TEMP\InetC.zip"
+          Invoke-WebRequest -Uri $url -OutFile $out
+          Expand-Archive $out -DestinationPath "$env:RUNNER_TEMP\InetC" -Force
+          Copy-Item "$env:RUNNER_TEMP\InetC\x86-unicode\INetC.dll" "C:\Program Files (x86)\NSIS\Plugins\x86-unicode\INetC.dll" -Force
+          Copy-Item "${{ github.workspace }}\apps\desktop\scripts\windows\nsProcess.dll" "C:\Program Files (x86)\NSIS\Plugins\x86-unicode\nsProcess.dll" -Force
+
+      - name: Build CrossDesk Windows Installer
+        run: |
+          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true -y
+          xmake b -vy crossdesk
+
+      - name: Package Windows Installer
+        shell: pwsh
+        run: |
+          & "${{ github.workspace }}\apps\desktop\scripts\windows\pkg_x64.ps1" $env:VERSION_NUM
+
+      - name: Build CrossDesk Windows Portable
+        run: |
+          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=true --CROSSDESK_PORTABLE=true -y
+          xmake b -vy crossdesk
+
+      - name: Package Windows Portable
+        shell: pwsh
+        run: |
+          $buildDir = "${{ github.workspace }}\build\windows\x64\release"
+          $portableDir = "${{ github.workspace }}\portable"
+          New-Item -ItemType Directory -Force -Path $portableDir
+          Copy-Item (Join-Path $buildDir "crossdesk.exe") (Join-Path $portableDir "CrossDesk.exe") -Force
+          Copy-Item (Join-Path $buildDir "crossdesk_service.exe") $portableDir -Force
+          Copy-Item (Join-Path $buildDir "crossdesk_session_helper.exe") $portableDir -Force
+          Copy-Item (Join-Path $buildDir "crossdesk_privacy_cursor_helper.exe") $portableDir -Force
+          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
+          Copy-Item (Join-Path $buildDir "usbmmidd_v2") (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "${{ github.workspace }}\crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip" -Force
+
+      - name: Upload Windows Installer & Portable
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64-release
+          path: |
+            apps/desktop/scripts/windows/crossdesk-win-x64-${{ env.VERSION_NUM }}.exe
+            crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Unified 3-Platform GitHub Release
+    needs: [prepare-version, build-fnos-and-adapters, build-windows-x64, build-android]
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ needs.prepare-version.outputs.release_tag }}
+      DESKTOP_VER: ${{ needs.prepare-version.outputs.desktop_version }}
+      ANDROID_VER: ${{ needs.build-android.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download all 3-platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: downloaded-artifacts
+
+      - name: Stage release assets & compute SHA256SUMS.txt
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find downloaded-artifacts -type f \( -name '*.fpk' -o -name '*.exe' -o -name '*.zip' -o -name '*.apk' -o -name 'fnconnect-bridge-linux-*' -o -name 'fn-connect-lab-client-linux-*' \) -exec cp {} release-assets/ \;
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        shell: bash
+        run: |
+          cat <<EOF > release-notes.md
+          # CrossDesk × FN Connect ${RELEASE_TAG}（三端联合发布）
+
+          基于上游 CrossDesk \`${DESKTOP_VER}\` 与 Android \`${ANDROID_VER}\`，新增飞牛 fnOS 原生服务端 FPK、FN Connect Lab 可行性验证包，以及 Windows / Android 飞牛 NAS 绑定与多策略连接入口（默认关闭，随时可切换至「原版 CrossDesk 模式」回归原版）。
+
+          ## 包含产物
+          - **飞牛 NAS 服务端（零 Docker / 零 SSH）**
+            - \`crossdeskfnos-0.1.0-fnos-amd64.fpk\`（适用于 Intel N150 等 x86_64 飞牛 NAS）
+            - \`crossdeskfnos-0.1.0-fnos-arm64.fpk\`（适用于 ARM64 飞牛 NAS）
+            - \`fnconnectlab-0.1.0-fnos-amd64.fpk\` / \`arm64.fpk\`（第三阶段可行性实测应用）
+          - **Windows 客户端**
+            - \`crossdesk-win-x64-${DESKTOP_VER}.exe\`（安装包，设置页已内置「飞牛 NAS (FN Connect)」绑定与策略弹窗）
+            - \`crossdesk-win-x64-portable-${DESKTOP_VER}.zip\`（便携版）
+            - \`fnconnect-bridge-windows-amd64.exe\`（本地环回 FN Connect 适配桥）
+            - \`fn-connect-lab-client-windows-amd64.exe\`（真机压测客户端）
+          - **Android 控制端（arm64-v8a）**
+            - \`crossdesk-android-arm64-debug-${ANDROID_VER}.apk\`（CI 调试签名，可直接安装测试，设置页已内置「飞牛 NAS (FN Connect)」绑定弹窗）
+            - \`crossdesk-android-arm64-unsigned-${ANDROID_VER}.apk\`（未签名 Release APK，可自行签名安装）
+          - **校验文件**：\`SHA256SUMS.txt\`
+
+          ## 说明与文档
+          - 真机测试手册：\`docs/testing/FN_CONNECT_LAB_GUIDE.md\`
+          - 部署与使用指南：\`docs/deployment/DEPLOYMENT_AND_USER_GUIDE.md\`
+          - 最终验收与已知限制：\`docs/reports/FINAL_ACCEPTANCE_REPORT.md\`
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [[ "${{ inputs.prerelease }}" == "true" || "${RELEASE_TAG}" == *alpha* || "${RELEASE_TAG}" == *beta* || "${RELEASE_TAG}" == *rc* || "${RELEASE_TAG}" == "fnconnect-v0.1.0" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+            gh release edit "${RELEASE_TAG}" --title "CrossDesk × FN Connect ${RELEASE_TAG}" --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --target "${GITHUB_SHA}" \
+              --title "CrossDesk × FN Connect ${RELEASE_TAG}" \
+              --notes-file release-notes.md \
+              ${PRERELEASE_FLAG}
+          fi

@@ -77,9 +77,20 @@ public final class MainActivity extends Activity implements NativeSession.Listen
                 runOnUiThread(() -> verifySignaling());
             }
         };
+    private cn.crossdesk.mobile.fnconnect.FnSessionManager fnSessionManager;
+    private cn.crossdesk.mobile.fnconnect.FnSessionManager fnSession() {
+        if (fnSessionManager == null) {
+            fnSessionManager = new cn.crossdesk.mobile.fnconnect.FnSessionManager(this);
+        }
+        return fnSessionManager;
+    }
     private void verifySignaling() {
         if (signaling != null) signaling.verifySignaling();
         if (session != null && session != signaling) session.verifySignaling();
+        if (fnSessionManager != null && fnSessionManager.getConfig().isActive()
+                && fnSessionManager.getConfig().autoReconnect) {
+            fnSessionManager.verifyBeforeConnect((code, detail) -> { });
+        }
     }
     private String signalingServer="", localIdentity="", signalError="";
     private int signalState=-1;
@@ -777,6 +788,36 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         LinearLayout inputs=column();inputs.setPadding(dp(12),0,dp(12),dp(12));EditText address=field(L10n.tr("服务器地址"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI),number=field(L10n.tr("服务器端口"),InputType.TYPE_CLASS_NUMBER);address.setText(custom?host:"");number.setText(custom?String.valueOf(port):"");inputs.addView(address,ui.size(-1,48));ui.gap(inputs,8);inputs.addView(number,ui.size(-1,48));ui.gap(inputs,8);
         inputs.addView(ui.action(L10n.tr("完成"),BLUE,()->{if(saveServer(address,number)){hideKeyboard();settings();}}));fields.addView(inputs);inputs.setVisibility(custom?View.VISIBLE:View.GONE);
         toggle.setOnCheckedChangeListener((button,checked)->{inputs.setVisibility(checked?View.VISIBLE:View.GONE);if(!checked){host="api.crossdesk.cn";port=9099;preferences.edit().putString("host",host).putInt("port",port).apply();ensureSignaling();} });
+        ui.gap(content, 12);
+        LinearLayout fnCard = section(content, "", MobileUi.SETTINGS_CARD_RADIUS);
+        cn.crossdesk.mobile.fnconnect.FnConnectConfig fnCfg = fnSession().getConfig();
+        String fnStatusText = !fnCfg.enabled ? L10n.tr("未启用")
+                : (fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL
+                        ? L10n.tr("原版模式")
+                        : (fnCfg.fnId.isEmpty() ? fnCfg.strategy.name() : fnCfg.fnId + " · " + fnCfg.strategy.name()));
+        link(fnCard, L10n.tr("飞牛 NAS (FN Connect)"), fnStatusText, () ->
+                cn.crossdesk.mobile.fnconnect.FnConnectBindingDialog.show(this, fnSession(), () -> {
+                    cn.crossdesk.mobile.fnconnect.FnConnectConfig updated = fnSession().getConfig();
+                    if (updated.isActive() && updated.preferLan && !updated.lanAddress.isEmpty()) {
+                        try {
+                            java.net.URI u = java.net.URI.create(updated.lanAddress.contains("://")
+                                    ? updated.lanAddress : "http://" + updated.lanAddress);
+                            if (u.getHost() != null && !u.getHost().isEmpty()) {
+                                host = u.getHost();
+                                port = u.getPort() > 0 ? u.getPort() : 9099;
+                                preferences.edit().putString("host", host).putInt("port", port).apply();
+                                ensureSignaling();
+                            }
+                        } catch (Exception ignored) { }
+                    } else if (!updated.enabled
+                            || updated.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL) {
+                        host = "api.crossdesk.cn";
+                        port = 9099;
+                        preferences.edit().putString("host", host).putInt("port", port).apply();
+                        ensureSignaling();
+                    }
+                    settings();
+                }));
         backAction=()->{if(toggle.isChecked()&&!saveServer(address,number))return;hideKeyboard();home("");};
         identitySummary=text("",12,false);identitySummary.setTextColor(SECONDARY);identitySummary.setGravity(Gravity.CENTER);identitySummary.setPadding(dp(16),dp(12),dp(16),0);identitySummary.setTextIsSelectable(true);content.addView(identitySummary);renderSignaling();
         TextView accessHint = text(L10n.tr("本设备仅作为控制端使用，无访问密码"), 12, false);
