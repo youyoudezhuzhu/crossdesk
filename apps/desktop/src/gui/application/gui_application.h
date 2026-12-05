@@ -81,6 +81,11 @@ private:
   void HandlePasswordChangeResult();
   void HandleCredentialRecovery();
   void SyncMainWindow();
+  // Grafts the FN Connect session onto the upstream self-hosted endpoint
+  // fields (enable_self_hosted / signal_server_host / signal_server_port) so
+  // upstream endpoint-change detection, reconnects, identity caches and the
+  // Windows SYSTEM host profile keep working unchanged.
+  void SyncSelfHostedMirror();
   void ShowGalleryWindow();
   void CloseGalleryWindow();
   void SyncWindowGeometry(bool gallery_window);
@@ -141,7 +146,6 @@ private:
   void UpdateLocalization();
   void ResetSettingsUi(bool gallery_window = false);
   void SyncMacosModifierSwapSetting();
-  bool ValidateSelfHostedSettingsFromUi(bool gallery_window = false);
   bool SaveSettingsFromUi(bool gallery_window = false);
   bool PersistSettingsFromUi(bool gallery_window);
   void StopIdConnections();

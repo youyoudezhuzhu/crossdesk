@@ -178,7 +178,6 @@ bool HasNonEmptyEnvironmentVariable(const char *name) {
 void ResetMainCaptureState(
     const slint::ComponentHandle<crossdesk::ui::MainWindow> &window) {
   window->set_settings_open(false);
-  window->set_self_host_settings_open(false);
   window->set_about_open(false);
   window->set_update_open(false);
   window->set_update_available(false);
@@ -252,9 +251,9 @@ void ConfigureMainCapturePage(
               "无法保存设置，请重试。", "Unable to save settings. Please try again.",
               "Не удалось сохранить настройки. Повторите попытку."));
     }
-  } else if (options.page == "self-hosted") {
+  } else if (options.page == "fn-connect") {
     window->set_settings_open(true);
-    window->set_self_host_settings_open(true);
+    window->set_fn_connect_settings_open(true);
   } else if (options.page == "about" || options.page == "about-checking" ||
              options.page == "about-failed" || options.page == "about-update") {
     window->set_current_version("v1.3.5-1-20260924");
