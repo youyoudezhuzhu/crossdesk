@@ -530,6 +530,30 @@ std::string DecodeDroppedPath(std::string text) {
   return decoded;
 }
 
+// Mapping between the 4-slot "connection mode" dropdown in the network
+// settings group and the internal FN Connect strategy. UPSTREAM_ORIGINAL is
+// controlled by the FN Connect enable toggle, not by the dropdown.
+int StrategyToModeIndex(fnconnect::ConnectionStrategy strategy) {
+  switch (strategy) {
+    case fnconnect::ConnectionStrategy::kDirectOnly: return 1;
+    case fnconnect::ConnectionStrategy::kFnConnectRelay: return 2;
+    case fnconnect::ConnectionStrategy::kNativeTurn: return 3;
+    case fnconnect::ConnectionStrategy::kAuto:
+    case fnconnect::ConnectionStrategy::kUpstreamOriginal:
+    default: return 0;
+  }
+}
+
+fnconnect::ConnectionStrategy ModeIndexToStrategy(int index) {
+  switch (std::clamp(index, 0, 3)) {
+    case 1: return fnconnect::ConnectionStrategy::kDirectOnly;
+    case 2: return fnconnect::ConnectionStrategy::kFnConnectRelay;
+    case 3: return fnconnect::ConnectionStrategy::kNativeTurn;
+    case 0:
+    default: return fnconnect::ConnectionStrategy::kAuto;
+  }
+}
+
 std::optional<int> ParsePort(const slint::SharedString& text) {
   const std::string value(text);
   int port = 0;
@@ -1877,7 +1901,6 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
         main->global<ui::LanStrings>().invoke_error_message(UiText(error.what())));
   }
   main->set_force_relay_enabled(config_center_->IsForceRelay());
-  main->set_self_hosted_enabled(enable_self_hosted_);
   if (fn_connect_) {
     const auto fn_cfg = fn_connect_->GetConfig();
     const auto fn_tok = fn_connect_->GetSessionTokens();
@@ -1889,6 +1912,7 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
     main->set_fn_connect_access_code("");
     main->set_fn_connect_totp("");
     main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(fn_cfg.strategy)));
+    main->set_fn_connect_mode_index(StrategyToModeIndex(fn_cfg.strategy));
     main->set_fn_connect_prefer_lan(fn_cfg.prefer_lan);
     main->set_fn_connect_auto_login(fn_cfg.auto_login);
     main->set_fn_connect_settings_error("");
@@ -1945,9 +1969,6 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #else
   main->set_file_save_path(file_transfer_save_path_buf_);
 #endif
-  main->set_server_host(signal_server_ip_self_);
-  main->set_server_port(signal_server_port_self_);
-  main->set_self_host_settings_error("");
   main->set_gallery_resolution_index(ui_->gallery.stream_settings.resolution);
   main->set_gallery_frame_rate_index(ui_->gallery.stream_settings.FrameRateIndex());
   main->set_gallery_resolution_draft(ui_->gallery.stream_settings.resolution);
@@ -2376,24 +2397,13 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
 #if defined(__OHOS__)
   main->on_refresh_autostart_status([] { RefreshHarmonyAutostartStatus(); });
 #endif
-  main->on_save_self_hosted_settings([this, main] {
-    // Stage the endpoint until the surrounding settings dialog is confirmed.
-    return ValidateSelfHostedSettingsFromUi(main->get_gallery_mode());
-  });
-  main->on_cancel_self_hosted_settings([this, main] {
-    main->set_self_host_settings_error("");
-    const std::string host = config_center_->GetSignalServerHost();
-    main->set_server_host(UiText(host));
-    const int signal_port = config_center_->GetSignalServerPort();
-    main->set_server_port(signal_port > 0
-                                   ? UiText(std::to_string(signal_port))
-                                   : slint::SharedString{});
-  });
   main->on_save_fn_connect_settings([this, main] {
     if (!fn_connect_) return true;
     auto cfg = fn_connect_->GetConfig();
     cfg.fn_id = std::string(main->get_fn_connect_fn_id().data());
     cfg.lan_address = std::string(main->get_fn_connect_lan_address().data());
+    // Connection mode lives in the network settings group now; the dialog only
+    // manages the account and must not overwrite the mode chosen there.
     cfg.strategy = fnconnect::StrategyFromString(
         std::string(main->get_fn_connect_strategy().data()));
     cfg.prefer_lan = main->get_fn_connect_prefer_lan();
@@ -2454,6 +2464,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
       main->set_fn_connect_settings_error(UiText("保存飞牛配置失败，请检查权限"));
       return false;
     }
+    SyncSelfHostedMirror();
     ApplySettingsFromConfig(true);
     return true;
   });
@@ -2469,11 +2480,13 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     main->set_fn_connect_lan_address(UiText(cfg.lan_address));
     main->set_fn_connect_username(UiText(tok.username));
     main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(cfg.strategy)));
+    main->set_fn_connect_mode_index(StrategyToModeIndex(cfg.strategy));
     main->set_fn_connect_prefer_lan(cfg.prefer_lan);
     main->set_fn_connect_auto_login(cfg.auto_login);
   });
   main->on_logout_fn_connect([this, main] {
     if (fn_turn_tunnel_) fn_turn_tunnel_->Stop();
+    SyncSelfHostedMirror();
     if (fn_connect_) fn_connect_->ClearSessionAndDisable();
     main->set_fn_connect_enabled(false);
     main->set_fn_connect_password("");
@@ -3946,6 +3959,32 @@ void GuiApplication::SyncAnnouncements() {
         std::make_shared<slint::VectorModel<ui::AnnouncementItem>>(
             std::move(rows)));
   }
+}
+
+void GuiApplication::SyncSelfHostedMirror() {
+  // The upstream self-hosted endpoint fields become the FN Connect server
+  // binding: the login dialog no longer edits them directly, and every
+  // upstream consumer (GetSignalServerSettings, endpoint-change reconnects,
+  // SettingsManager history paths, the Windows SYSTEM host profile export)
+  // keeps working against the FN Connect host. Field names intentionally
+  // stay upstream-owned; only the writer changes.
+  if (!config_center_) return;
+  const bool fn_logged_in = fn_connect_ && fn_connect_->HasActiveSession();
+  const auto cfg = fn_connect_ ? fn_connect_->GetConfig() : fnconnect::NasBindingConfig{};
+  if (!fn_logged_in || cfg.fn_id.empty()) {
+    // Mirror the "self-hosted off" state so upstream falls back to the public
+    // cloud signaling exactly as if the feature were disabled.
+    if (config_center_->IsSelfHosted() && config_center_->SetSelfHosted(false) != 0)
+      LOG_ERROR("Failed to clear the FN Connect self-hosted mirror endpoint");
+    return;
+  }
+  const std::string host = fnconnect::NormalizeFnHost(cfg.fn_id);
+  if (config_center_->SetServerEndpoint(host, 443) != 0) {
+    LOG_ERROR("Failed to mirror the FN Connect endpoint {} into the self-hosted fields", host);
+    return;
+  }
+  if (!config_center_->IsSelfHosted() && config_center_->SetSelfHosted(true) != 0)
+    LOG_ERROR("Failed to enable the FN Connect self-hosted mirror");
 }
 
 void GuiApplication::SyncMainWindow() {
@@ -5546,27 +5585,6 @@ void GuiApplication::SyncFileTransferNotifications() {
   if (slot == 0) ui_->transfer_display = 0;
 }
 
-bool GuiApplication::ValidateSelfHostedSettingsFromUi(bool gallery_window) {
-  auto& main = ui_->Window(gallery_window);
-  const auto input = std::string(main->get_server_host());
-  MiniRtcSignalServerAddress address{};
-  if (MiniRtcParseSignalServerAddress(input.data(), input.size(), &address) != 0) {
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_address_invalid[localization_language_index_]));
-    return false;
-  }
-  const auto port = address.port ? std::optional<int>(address.port) : ParsePort(main->get_server_port());
-  if (!port) {
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_port_invalid[localization_language_index_]));
-    return false;
-  }
-  main->set_server_host(UiText(std::string(address.host) + address.target));
-  main->set_server_port(UiText(std::to_string(*port)));
-  main->set_self_host_settings_error("");
-  return true;
-}
-
 bool GuiApplication::SaveSettingsFromUi(bool gallery_window) {
 #if _WIN32
   if (ui_->Window(gallery_window)->get_receive_folder_pending()) return false;
@@ -5748,17 +5766,16 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         "无法读取设备身份或可信列表，请修复后再启用。", localization_language_index_)));
     return false;
   }
-  const bool has_endpoint = main->get_self_hosted_enabled() ||
-      !std::string(main->get_server_host()).empty() ||
-      !std::string(main->get_server_port()).empty();
-  if (has_endpoint && !ValidateSelfHostedSettingsFromUi(gallery_window)) {
+  const int requested_mode = std::clamp(main->get_fn_connect_mode_index(), 0, 3);
+  const bool wants_fn_relay = requested_mode == 2;
+  if (wants_fn_relay && (!fn_connect_ || !fn_connect_->HasActiveSession())) {
     main->set_settings_tab(0);
-    main->set_self_host_settings_open(true);
+    main->set_settings_save_error(UiText(
+        "「飞牛远程」连接模式需要先登录飞牛远程；请在下方登录后重试。"));
     return false;
   }
-  if (change_ip_only && (main->get_self_hosted_enabled() != config_center_->IsSelfHosted() ||
-      (has_endpoint && (std::string(main->get_server_host()) != config_center_->GetSignalServerHost() ||
-                       *ParsePort(main->get_server_port()) != config_center_->GetSignalServerPort())))) {
+  if (change_ip_only && fn_connect_ &&
+      requested_mode != StrategyToModeIndex(fn_connect_->GetConfig().strategy)) {
     main->set_settings_save_error(UiText(localization::ip_only_save_separately[localization_language_index_]));
     return false;
   }
@@ -5782,16 +5799,24 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_settings_tab(1);
     return false;
   }
-  if ((has_endpoint && config_center_->SetServerEndpoint(
-          std::string(main->get_server_host()), *ParsePort(main->get_server_port())) != 0) ||
-      config_center_->SetSelfHosted(main->get_self_hosted_enabled()) != 0) {
-    if (wall_changed && !previous_wall.Save(shared_wall_path))
-      LOG_ERROR("Failed to restore DeskHub settings after common save failure");
-    main->set_self_host_settings_error(UiText(
-        localization::self_hosted_save_failed[localization_language_index_]));
-    main->set_settings_tab(0);
-    main->set_self_host_settings_open(true);
-    return false;
+  if (fn_connect_) {
+    auto fn_cfg = fn_connect_->GetConfig();
+    const auto requested_strategy = ModeIndexToStrategy(requested_mode);
+    if (fn_cfg.strategy != requested_strategy) {
+      fn_cfg.strategy = requested_strategy;
+      // The mode dropdown is the single authority for the strategy; keep the
+      // hidden dialog property in sync for the login handler below.
+      main->set_fn_connect_strategy(UiText(fnconnect::StrategyToString(requested_strategy)));
+      if (!fn_connect_->UpdateConfig(fn_cfg)) {
+        if (wall_changed && !previous_wall.Save(shared_wall_path))
+          LOG_ERROR("Failed to restore DeskHub settings after connection mode save failure");
+        main->set_settings_save_error(UiText(
+            localization::Literal("无法保存连接模式，请重试。", localization_language_index_)));
+        main->set_settings_tab(0);
+        return false;
+      }
+      SyncSelfHostedMirror();
+    }
   }
   if (config_center_->SetIpDirectEnabled(main->get_ip_direct_enabled_draft()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
@@ -5882,12 +5907,12 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
       std::clamp(main->get_language_index(), 0, localization::kSystemLanguage);
   video_encode_format_button_value_ = std::clamp(
       main->get_codec_index(), 0, static_cast<int>(ConfigCenter::VIDEO_ENCODE_FORMAT::AV1));
-  enable_self_hosted_ = main->get_self_hosted_enabled();
   if (fn_connect_) {
     auto fn_cfg = fn_connect_->GetConfig();
     if (fn_cfg.enabled != main->get_fn_connect_enabled()) {
       fn_cfg.enabled = main->get_fn_connect_enabled();
       fn_connect_->UpdateConfig(fn_cfg);
+      SyncSelfHostedMirror();
     }
   }
 #if !defined(__OHOS__)
@@ -6696,7 +6721,6 @@ void GuiApplication::CloseGalleryWindow() {
   ui_->wall->set_rename_group_open(false);
   ui_->wall->set_delete_open(false);
   ui_->wall->set_device_group_open(false);
-  ui_->wall->set_self_host_settings_open(false);
   ui_->wall->set_settings_open(false);
   ui_->wall->set_about_open(false);
   ui_->wall->set_messages_open(false);

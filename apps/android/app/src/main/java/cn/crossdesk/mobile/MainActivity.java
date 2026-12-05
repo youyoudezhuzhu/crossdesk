@@ -806,18 +806,34 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         LinearLayout fnCard = section(content, "", MobileUi.SETTINGS_CARD_RADIUS);
         cn.crossdesk.mobile.fnconnect.FnConnectConfig fnCfg = fnSession().getConfig();
         String fnStatusText = !fnCfg.enabled ? L10n.tr("未启用")
-                : (fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL
-                        ? L10n.tr("原版模式")
-                        : (fnSession().isActiveForSignaling()
-                                ? fnCfg.fnId + " · " + L10n.tr("已登录")
-                                : (fnCfg.fnId.isEmpty() ? L10n.tr("未登录") : fnCfg.fnId + " · " + L10n.tr("未登录"))));
-        link(fnCard, L10n.tr("飞牛 NAS (FN Connect)"), fnStatusText, () ->
+                : (fnSession().isActiveForSignaling()
+                        ? fnCfg.fnId + " · " + L10n.tr("已登录")
+                        : (fnCfg.fnId.isEmpty() ? L10n.tr("未登录") : fnCfg.fnId + " · " + L10n.tr("未登录")));
+        link(fnCard, L10n.tr("飞牛远程 (FN Connect)"), fnStatusText, () ->
                 cn.crossdesk.mobile.fnconnect.FnConnectBindingDialog.show(this, fnSession(), () -> {
                     fnSession().syncTurnTunnel();
                     stopSignaling();
                     ensureSignaling();
                     settings();
                 }));
+        LinearLayout modeRow = row();modeRow.setPadding(dp(16),dp(8),dp(16),dp(8));modeRow.addView(text(L10n.tr("连接模式"),16,false),new LinearLayout.LayoutParams(0,-2,1));
+        String[] modeLabels = {L10n.tr("自动"), L10n.tr("仅直连"), L10n.tr("飞牛远程"), L10n.tr("原生TURN")};
+        int modeIndex = fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.DIRECT_ONLY ? 1
+                : fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.FN_CONNECT_RELAY ? 2
+                : fnCfg.strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.NATIVE_TURN ? 3 : 0;
+        modeRow.addView(segments(modeLabels, modeIndex, fnCfg.enabled, index -> {
+            cn.crossdesk.mobile.fnconnect.FnConnectConfig next = fnSession().getConfig();
+            next.strategy = index == 1 ? cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.DIRECT_ONLY
+                    : index == 2 ? cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.FN_CONNECT_RELAY
+                    : index == 3 ? cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.NATIVE_TURN
+                    : cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.AUTO;
+            fnSession().updateConfig(next);
+            fnSession().syncTurnTunnel();
+            stopSignaling();
+            ensureSignaling();
+        }));
+        fnCard.addView(modeRow);
+        ui.divider(fnCard);
         backAction=()->{if(toggle.isChecked()&&!saveServer(address,number))return;hideKeyboard();home("");};
         identitySummary=text("",12,false);identitySummary.setTextColor(SECONDARY);identitySummary.setGravity(Gravity.CENTER);identitySummary.setPadding(dp(16),dp(12),dp(16),0);identitySummary.setTextIsSelectable(true);content.addView(identitySummary);renderSignaling();
         TextView accessHint = text(L10n.tr("本设备仅作为控制端使用，无访问密码"), 12, false);

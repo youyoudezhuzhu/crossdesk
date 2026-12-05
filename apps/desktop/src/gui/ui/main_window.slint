@@ -913,7 +913,6 @@ export component MainWindow inherits Window {
     in-out property <bool> lan-listen-all-draft: true;
     in property <string> settings-save-error;
     in-out property <bool> force-relay-enabled: false;
-    in-out property <bool> self-hosted-enabled: false;
     in-out property <bool> autostart-enabled: false;
     in property <bool> autostart-available: true;
     in property <bool> service-autostart-platform: false;
@@ -965,10 +964,8 @@ export component MainWindow inherits Window {
     callback trust-action(string, string, string);
     in-out property <string> file-save-path: "";
     in property <bool> receive-folder-pending: false;
-    in-out property <string> server-host: "";
-    in-out property <string> server-port: "";
-    in-out property <string> self-host-settings-error: "";
     in-out property <bool> fn-connect-enabled: false;
+    in-out property <int> fn-connect-mode-index: 0;
     in-out property <bool> fn-connect-settings-open: false;
     in-out property <string> fn-connect-fn-id: "";
     in-out property <string> fn-connect-lan-address: "";
@@ -977,6 +974,9 @@ export component MainWindow inherits Window {
     in-out property <string> fn-connect-access-code: "";
     in-out property <string> fn-connect-totp: "";
     in-out property <string> fn-connect-login-status: "当前未登录飞牛远程";
+    // Hidden sync property: the connection mode dropdown (fn-connect-mode-index)
+    // is the UI authority; this string form exists so the login dialog's save
+    // handler and C++ state stay consistent without re-deriving it.
     in-out property <string> fn-connect-strategy: "AUTO";
     in-out property <bool> fn-connect-prefer-lan: true;
     in-out property <bool> fn-connect-auto-login: true;
@@ -997,8 +997,6 @@ export component MainWindow inherits Window {
     callback save-settings() -> bool;
     callback cancel-settings;
     callback refresh-autostart-status;
-    callback save-self-hosted-settings() -> bool;
-    callback cancel-self-hosted-settings;
     callback save-fn-connect-settings() -> bool;
     callback cancel-fn-connect-settings;
     callback logout-fn-connect;
@@ -1051,10 +1049,6 @@ export component MainWindow inherits Window {
     private property <length> settings-toggle-hint-y: 0px;
     changed settings-tab => { root.settings-toggle-hint-visible = false; }
     changed settings-scroll-y => { root.settings-toggle-hint-visible = false; }
-    in-out property <bool> self-host-settings-open: false;
-    changed self-host-settings-open => {
-        if !root.self-host-settings-open { root.self-host-settings-error = ""; }
-    }
     in-out property <bool> about-open: false;
     in-out property <AboutPage> about-page: overview;
     private property <length> about-scroll-y: 0px;
@@ -1082,7 +1076,7 @@ export component MainWindow inherits Window {
     // Automatic prompts must not interrupt another dialog or menu.
     private property <bool> main-unobstructed: !root.gallery-mode
         && !root.controller-panel-open && !root.menu-open && !root.settings-open
-        && !root.self-host-settings-open && !root.fn-connect-settings-open && !root.about-open && !root.feedback-open
+        && !root.fn-connect-settings-open && !root.about-open && !root.feedback-open
         && !root.update-dialog-visible && !root.messages-open
         && !root.confirm-registration && !root.update-confirm-open
         && !root.reset-password-open && !root.alias-open
@@ -1500,7 +1494,7 @@ export component MainWindow inherits Window {
                     if event.text == Key.Escape { root.messages-open = false; }
                     return accept;
                 }
-                if root.settings-open && !root.self-host-settings-open && !root.fn-connect-settings-open && !root.trusted-devices-open {
+                if root.settings-open && !root.fn-connect-settings-open && !root.trusted-devices-open {
                     if event.text == Key.Escape { root.cancel-settings(); root.settings-open = false; }
                     return accept;
                 }
@@ -3479,7 +3473,9 @@ export component MainWindow inherits Window {
                             }
                         }
                         SettingsGroup {
-                            title: GalleryStrings.texts[116]; rows: 6 + ((root.ip-only-draft || !root.can-change-ip-only) ? 2 : 0);
+                            title: GalleryStrings.texts[116];
+                            rows: 9 + ((root.ip-only-draft || !root.can-change-ip-only) ? 2 : 0)
+                                + ((!root.fn-connect-enabled || root.fn-connect-login-status == "") ? 1 : 0);
                             SettingsToggleRow {
                                 label: GalleryStrings.texts[117];
                                 checked <=> root.ip-direct-enabled-draft;
@@ -3506,38 +3502,38 @@ export component MainWindow inherits Window {
                                 checked <=> root.lan-listen-all-draft;
                                 enabled: root.ip-direct-enabled-draft;
                             }
-                            SettingsToggleRow { label: UiStrings.force-relay; checked <=> root.force-relay-enabled; enabled: !root.settings-session-active && !root.ip-only-draft; }
                             SettingsToggleRow {
-                                label: UiStrings.self-hosted;
-                                label-reserve: self-host-edit.width + 84px;
-                                checked <=> root.self-hosted-enabled; enabled: !root.settings-session-active && !root.ip-only-draft; divider: true;
-                                self-host-edit := SettingsButton {
-                                    x: parent.width - self.width - 60px; y: 4px;
-                                    width: self-host-edit-metrics.preferred-width + 24px; height: 28px;
-                                    text: GalleryStrings.texts[118];
+                                label: UiStrings.force-relay; checked <=> root.force-relay-enabled; enabled: !root.settings-session-active && !root.ip-only-draft;
+                            }
+                            SettingsRow {
+                                label: "连接模式";
+                                label-reserve: fn-connect-mode-select.width + 28px;
+                                enabled: !root.settings-session-active && !root.ip-only-draft;
+                                fn-connect-mode-select := SettingsSelect {
+                                    x: parent.width - self.width - 12px; y: 4px; width: 228px;
                                     enabled: !root.settings-session-active && !root.ip-only-draft;
-                                    clicked => { root.self-host-settings-open = true; }
-                                    self-host-edit-metrics := Text {
-                                        visible: false; accessible-role: none;
-                                        text: parent.text; font-size: 12px;
-                                    }
+                                    model: ["自动（直连优先，失败走飞牛远程）", "仅直连（禁用所有中继）", "飞牛远程（强制经我的 NAS 转发）", "原生 TURN 中继"];
+                                    current-index <=> root.fn-connect-mode-index;
                                 }
                             }
-                            SettingsToggleRow {
-                                label: "飞牛 NAS (FN Connect)";
-                                label-reserve: fn-connect-edit.width + 84px;
-                                checked <=> root.fn-connect-enabled; enabled: !root.settings-session-active && !root.ip-only-draft; divider: false;
-                                fn-connect-edit := SettingsButton {
-                                    x: parent.width - self.width - 60px; y: 4px;
-                                    width: fn-connect-edit-metrics.preferred-width + 24px; height: 28px;
-                                    text: GalleryStrings.texts[118];
+                            SettingsRow {
+                                label: "飞牛远程 (FN Connect)";
+                                label-reserve: fn-connect-entry.width + 84px;
+                                enabled: !root.settings-session-active && !root.ip-only-draft;
+                                fn-connect-entry := SettingsButton {
+                                    x: parent.width - self.width - 12px; y: 4px;
+                                    width: max(104px, self.label-width); height: 28px;
+                                    text: root.fn-connect-enabled ? GalleryStrings.texts[118] : "登录";
                                     enabled: !root.settings-session-active && !root.ip-only-draft;
                                     clicked => { root.fn-connect-settings-open = true; }
-                                    fn-connect-edit-metrics := Text {
-                                        visible: false; accessible-role: none;
-                                        text: parent.text; font-size: 12px;
-                                    }
                                 }
+                            }
+                            Text {
+                                x: 12px; width: parent.width - 24px; height: 36px;
+                                text: root.fn-connect-enabled ? root.fn-connect-login-status
+                                    : root.fn-connect-login-status + "；「飞牛远程」模式将按「自动」处理，登录后可选择。";
+                                color: root.fn-connect-enabled ? #2563eb : WorkbenchStyle.muted;
+                                font-size: 11px; vertical-alignment: center; overflow: elide;
                             }
                         }
                         SettingsGroup {
@@ -3634,13 +3630,13 @@ export component MainWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 SettingsButton {
                     width: max(80px, self.label-width); text: UiStrings.cancel;
-                    clicked => { root.cancel-settings(); root.settings-open = false; root.self-host-settings-open = false; root.fn-connect-settings-open = false; }
+                    clicked => { root.cancel-settings(); root.settings-open = false; root.fn-connect-settings-open = false; }
                 }
                 SettingsButton {
                     width: max(92px, self.label-width); primary: true;
                     text: GalleryStrings.texts[34];
                     enabled: !root.receive-folder-pending;
-                    clicked => { if root.save-settings() { root.settings-open = false; root.self-host-settings-open = false; root.fn-connect-settings-open = false; } }
+                    clicked => { if root.save-settings() { root.settings-open = false; root.fn-connect-settings-open = false; } }
                 }
             }
             if root.window-active && root.settings-tab == 0 && root.settings-toggle-hint-visible: Rectangle {
@@ -3726,44 +3722,6 @@ export component MainWindow inherits Window {
         action(action, id, key) => { root.trust-action(action, id, key); }
     }
 
-    if root.self-host-settings-open: Rectangle {
-        background: #15223835;
-        z: 49;
-        TouchArea { clicked => { focus-sink.focus(); } }
-        DialogSurface {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 360px; height: root.self-host-settings-error == "" ? 266px : 322px;
-            border-radius: UiRadius.surface; outline-color: UiSurface.edge; background: #f8fafc;
-            TouchArea { clicked => { focus-sink.focus(); } }
-            Text {
-                x: 18px; y: 18px; width: parent.width - 36px; height: 24px;
-                text: UiStrings.self-hosted-settings; font-size: 16px; font-weight: 600; color: #22324a;
-            }
-            Text { x: 18px; y: 56px; width: parent.width - 36px; height: 20px; text: UiStrings.server-host; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
-            RoundedLineEdit {
-                x: 18px; y: 80px; width: parent.width - 36px; height: 30px;
-                surrounding-background: #f8fafc;
-                normal-outline-color: UiSurface.edge;
-                text <=> root.server-host;
-            }
-            Text { x: 18px; y: 120px; width: parent.width - 36px; height: 20px; text: UiStrings.server-port; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
-            RoundedLineEdit {
-                x: 18px; y: 144px; width: parent.width - 36px; height: 30px;
-                surrounding-background: #f8fafc;
-                normal-outline-color: UiSurface.edge;
-                text <=> root.server-port; input-type: InputType.number;
-            }
-            if root.self-host-settings-error != "": Text {
-                x: 18px; y: 186px; width: parent.width - 36px; height: 48px;
-                text: root.self-host-settings-error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
-            }
-            SurfaceSeparator { x: 18px; y: parent.height - 66px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }
-            SettingsButton { x: parent.width - 114px; y: parent.height - 50px; width: 92px; primary: true; text: UiStrings.ok; clicked => { if root.save-self-hosted-settings() { root.self-host-settings-open = false; } } }
-            SettingsButton { x: parent.width - 124px - self.width; y: parent.height - 50px; width: max(80px, self.label-width); text: UiStrings.cancel; clicked => { root.cancel-self-hosted-settings(); root.self-host-settings-open = false; } }
-        }
-    }
-
     if root.fn-connect-settings-open: Rectangle {
         background: #15223835;
         z: 49;
@@ -3771,7 +3729,7 @@ export component MainWindow inherits Window {
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 410px; height: root.fn-connect-settings-error == "" ? 424px : 464px;
+            width: 410px; height: root.fn-connect-settings-error == "" ? 356px : 396px;
             border-radius: UiRadius.surface; outline-color: UiSurface.edge; background: #f8fafc;
             TouchArea { clicked => { focus-sink.focus(); } }
             Text {
@@ -3820,39 +3778,23 @@ export component MainWindow inherits Window {
                 input-type: InputType.number;
                 text <=> root.fn-connect-totp;
             }
-            Text { x: 18px; y: 224px; width: parent.width - 36px; height: 18px; text: "连接策略（点击切换）：" + root.fn-connect-strategy; color: #34445a; font-size: 12px; vertical-alignment: center; }
             SettingsButton {
-                x: 18px; y: 246px; width: parent.width - 36px; height: 30px;
-                text: root.fn-connect-strategy == "AUTO" ? "自动（P2P 直连 0 流量，失败自动走 NAS 飞牛中继）"
-                    : root.fn-connect-strategy == "DIRECT_ONLY" ? "仅直连（禁用所有中继）"
-                    : root.fn-connect-strategy == "FN_CONNECT_RELAY" ? "强制 NAS 飞牛 FN Connect 中继"
-                    : root.fn-connect-strategy == "NATIVE_TURN" ? "原生 TURN 中继"
-                    : "原版 CrossDesk 模式（完全关闭飞牛能力）";
-                clicked => {
-                    root.fn-connect-strategy = root.fn-connect-strategy == "AUTO" ? "DIRECT_ONLY"
-                        : root.fn-connect-strategy == "DIRECT_ONLY" ? "FN_CONNECT_RELAY"
-                        : root.fn-connect-strategy == "FN_CONNECT_RELAY" ? "NATIVE_TURN"
-                        : root.fn-connect-strategy == "NATIVE_TURN" ? "UPSTREAM_ORIGINAL"
-                        : "AUTO";
-                }
-            }
-            SettingsButton {
-                x: 18px; y: 284px; width: (parent.width - 44px) / 2; height: 28px;
+                x: 18px; y: 224px; width: (parent.width - 44px) / 2; height: 28px;
                 text: root.fn-connect-auto-login ? "自动免密续期：开启" : "自动免密续期：关闭";
                 clicked => { root.fn-connect-auto-login = !root.fn-connect-auto-login; }
             }
             SettingsButton {
-                x: 26px + (parent.width - 44px) / 2; y: 284px; width: (parent.width - 44px) / 2; height: 28px;
+                x: 26px + (parent.width - 44px) / 2; y: 224px; width: (parent.width - 44px) / 2; height: 28px;
                 text: "退出并恢复原版";
                 clicked => { root.logout-fn-connect(); root.fn-connect-settings-open = false; }
             }
             Text {
-                x: 18px; y: 318px; width: parent.width - 36px; height: 32px;
-                text: "任意外网/内网电脑与手机均可登录同一 NAS 作为私有 CrossDesk 服务器。已登录时密码可留空仅修改策略。";
+                x: 18px; y: 258px; width: parent.width - 36px; height: 32px;
+                text: "任意外网/内网电脑与手机均可登录同一 NAS 作为私有 CrossDesk 服务器。已登录时密码可留空仅更新登录态。";
                 color: #64748b; font-size: 11px; wrap: word-wrap;
             }
             if root.fn-connect-settings-error != "": Text {
-                x: 18px; y: 356px; width: parent.width - 36px; height: 36px;
+                x: 18px; y: 296px; width: parent.width - 36px; height: 36px;
                 text: root.fn-connect-settings-error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
             }
             SurfaceSeparator { x: 18px; y: parent.height - 60px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }

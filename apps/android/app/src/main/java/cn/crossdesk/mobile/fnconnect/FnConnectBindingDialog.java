@@ -5,28 +5,23 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
-import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 
 /**
  * Native Android dialog for logging into a Feiniu fnOS NAS via FN Connect and using it as
  * a complete private CrossDesk server from any network (4G/5G/Wi-Fi).
  * Plaintext password is used only for the one-time encrypted login handshake and is never persisted.
+ *
+ * The connection mode (media path strategy) is a separate setting in the network
+ * settings screen; this dialog only manages the FN Connect account/binding.
+ * Disabling the enable checkbox is the equivalent of the former UPSTREAM_ORIGINAL
+ * strategy (completely restore stock CrossDesk behavior).
  */
 public final class FnConnectBindingDialog {
-    private static final String[] STRATEGY_LABELS = {
-            "自动选择（P2P 直连优先，失败自动走 NAS 飞牛中继）",
-            "仅直连（禁用中继）",
-            "飞牛 FN Connect 中继优先",
-            "原生 TURN 中继",
-            "原版 CrossDesk 模式（完全关闭飞牛能力）"
-    };
-
     private FnConnectBindingDialog() { }
 
     public static void show(Context context, FnSessionManager manager, Runnable onUpdated) {
@@ -37,7 +32,7 @@ public final class FnConnectBindingDialog {
         box.setPadding(pad, pad, pad, pad);
 
         TextView intro = new TextView(context);
-        intro.setText("登录飞牛远程（FN Connect）后，任意网络下的电脑与手机均可将 NAS 作为完整私有 CrossDesk 服务器互联（P2P 直连 0 流量，失败自动走 NAS 飞牛中继）。");
+        intro.setText("登录飞牛远程（FN Connect）后，任意网络下的电脑与手机均可将 NAS 作为完整私有 CrossDesk 服务器互联（P2P 直连 0 流量，失败自动走 NAS 飞牛中继）。连接模式请在网络连接设置中选择。");
         box.addView(intro);
 
         CheckBox enableBox = new CheckBox(context);
@@ -68,15 +63,6 @@ public final class FnConnectBindingDialog {
         totpInput.setHint("二次验证 6 位动态码（未开启可留空）");
         totpInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         box.addView(totpInput);
-
-        TextView stratLabel = new TextView(context);
-        stratLabel.setText("连接策略：");
-        box.addView(stratLabel);
-
-        Spinner strategySpinner = new Spinner(context);
-        strategySpinner.setAdapter(new ArrayAdapter<>(context, android.R.layout.simple_spinner_dropdown_item, STRATEGY_LABELS));
-        strategySpinner.setSelection(cfg.strategy.ordinal());
-        box.addView(strategySpinner);
 
         CheckBox autoLoginBox = new CheckBox(context);
         autoLoginBox.setText("Token 过期/切网时自动免密续期（longToken）");
@@ -117,7 +103,10 @@ public final class FnConnectBindingDialog {
                 next.enabled = enableBox.isChecked();
                 next.fnId = fnIdInput.getText().toString().trim();
                 next.serverFingerprint = cfg.serverFingerprint;
-                next.strategy = FnConnectConfig.ConnectionStrategy.values()[strategySpinner.getSelectedItemPosition()];
+                // Keep the strategy configured in the network settings screen; the
+                // dialog never edits it. A fresh config defaults to AUTO.
+                next.strategy = cfg.strategy == FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL
+                        ? FnConnectConfig.ConnectionStrategy.AUTO : cfg.strategy;
                 next.autoLogin = autoLoginBox.isChecked();
                 next.autoReconnect = autoReconnectBox.isChecked();
                 next.preferLan = true;
@@ -127,7 +116,7 @@ public final class FnConnectBindingDialog {
                 String accessCode = accessCodeInput.getText().toString().trim();
                 String totp = totpInput.getText().toString().trim();
 
-                if (!next.enabled || next.strategy == FnConnectConfig.ConnectionStrategy.UPSTREAM_ORIGINAL) {
+                if (!next.enabled) {
                     manager.updateConfig(next);
                     dialog.dismiss();
                     if (onUpdated != null) onUpdated.run();
