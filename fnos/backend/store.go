@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	AppVersion             = "0.2.1"
+	AppVersion             = "0.2.2"
 	UpstreamCrossDeskVer   = "v1.7.8 (commit 1ace8b44)"
 	UpstreamServerCompat   = "v1.1.43 (commit 17804840)"
 	UpstreamMiniRTCCompat  = "fnconnect commit da7429c1"
