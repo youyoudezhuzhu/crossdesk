@@ -537,6 +537,7 @@ func (s *CrossDeskFnServer) handleSignalLogin(ctx context.Context, client *signa
 			client.challenge = randomHexBytes(32)
 			_ = client.sendJSON(ctx, map[string]any{
 				"type":               "login_challenge",
+				"user_id":            devID,
 				"nonce":              client.challenge,
 				"device_key_version": 1,
 				"password_required":  false,

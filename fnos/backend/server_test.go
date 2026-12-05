@@ -68,8 +68,8 @@ func TestCrossDeskFnServerSignalingRelayAndAdminSecurity(t *testing.T) {
 		"device_key": map[string]any{"version": 1, "public_key": pubHex},
 	})
 	chMsg := readMsg(t, ctx, hostWS)
-	if chMsg["type"] != "login_challenge" {
-		t.Fatalf("expected login_challenge, got %+v", chMsg)
+	if chMsg["type"] != "login_challenge" || chMsg["user_id"] != "" {
+		t.Fatalf("expected login_challenge with user_id=\"\", got %+v", chMsg)
 	}
 	nonce := chMsg["nonce"].(string)
 	transcript, _ := json.Marshal([]string{"crossdesk.device-login.v1", "", pubHex, nonce})
@@ -85,6 +85,22 @@ func TestCrossDeskFnServerSignalingRelayAndAdminSecurity(t *testing.T) {
 	}
 	hostCred := loginResp["user_id"].(string) // "<9-digit>@<6-char>"
 	hostID, _ := splitUserPassword(hostCred)
+
+	// 3b. login_challenge must echo a non-empty user_id exactly (desktop device_login.cpp equality check)
+	reWS, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(directTS.URL, "http")+"/signal/ws", nil)
+	if err != nil {
+		t.Fatalf("reconnect dial direct signaling failed: %v", err)
+	}
+	defer reWS.Close(websocket.StatusNormalClosure, "done")
+	writeMsg(t, ctx, reWS, map[string]any{
+		"type":       "login",
+		"user_id":    hostID,
+		"device_key": map[string]any{"version": 1, "public_key": pubHex},
+	})
+	reCh := readMsg(t, ctx, reWS)
+	if reCh["type"] != "login_challenge" || reCh["user_id"] != hostID {
+		t.Fatalf("expected login_challenge echoing user_id=%q, got %+v", hostID, reCh)
+	}
 
 	// 4. Guest connects via FN Connect Unified Gateway & joins host transmission
 	gwHeaders := http.Header{"X-Trim-Userid": []string{"1000"}, "X-Trim-Username": []string{"admin"}}
