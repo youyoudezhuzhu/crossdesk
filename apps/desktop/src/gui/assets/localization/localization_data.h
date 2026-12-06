@@ -910,6 +910,8 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"connection_mode", "连接模式"},
   {"connection_mode_direct", "直连"},
   {"connection_mode_relay", "中继"},
+  {"connection_mode_fn_relay", "飞牛转发"},
+  {"connection_mode_native_relay", "原生 TURN 中继"},
   {"transport_encryption", "加密传输"},
   {"remote_video_encoder", "被控端编码器"},
   {"local_video_decoder", "控制端解码器"},
@@ -1512,6 +1514,8 @@ inline constexpr const char* kSlintLiterals[] = {
   X(connection_mode) \
   X(connection_mode_direct) \
   X(connection_mode_relay) \
+  X(connection_mode_fn_relay) \
+  X(connection_mode_native_relay) \
   X(transport_encryption) \
   X(remote_video_encoder) \
   X(local_video_decoder) \

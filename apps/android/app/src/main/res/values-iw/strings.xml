@@ -17,6 +17,8 @@
     <string name="text_63ae4a0c7a448d21" formatted="false">"חיבור P2P ישיר"</string>
     <string name="text_70cae3c6aad8e152" formatted="false">"SRTP מופעל"</string>
     <string name="text_ef813fec7d6d8a3b" formatted="false">"ממסר TURN"</string>
+    <string name="text_631eafa60e07d9db" formatted="false">"ממסר FN Connect"</string>
+    <string name="text_f06993c8e8006b37" formatted="false">"ממסר TURN מקורי"</string>
     <string name="text_ebede975edd52aee" formatted="false">"ההעברה של {0} נכשלה"</string>
     <string name="text_b3ffb6e982ecf5df" formatted="false">"{0} מכשירים"</string>
     <string name="text_fc66a78b9e27fecf" formatted="false">"{0} לא נקראו"</string>

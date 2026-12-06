@@ -23,6 +23,8 @@ final class LocalizationKeys {
         IDS.put("P2P 直连", R.string.text_63ae4a0c7a448d21);
         IDS.put("SRTP 已启用", R.string.text_70cae3c6aad8e152);
         IDS.put("TURN 中继", R.string.text_ef813fec7d6d8a3b);
+        IDS.put("飞牛转发", R.string.text_631eafa60e07d9db);
+        IDS.put("原生 TURN 中继", R.string.text_f06993c8e8006b37);
         IDS.put("{0} 传输失败", R.string.text_ebede975edd52aee);
         IDS.put("{0} 台设备", R.string.text_b3ffb6e982ecf5df);
         IDS.put("{0} 条未读", R.string.text_fc66a78b9e27fecf);

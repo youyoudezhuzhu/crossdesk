@@ -590,6 +590,19 @@ std::string ConnectionStatusText(MiniRtcConnectionStatus status, int language) {
   }
 }
 
+std::string TraversalModeText(MiniRtcTraversalMode mode, int language) {
+  switch (mode) {
+    case MiniRtcTraversalP2P:
+      return localization::connection_mode_direct[language];
+    case MiniRtcTraversalRelay:
+      return localization::connection_mode_native_relay[language];
+    case MiniRtcTraversalRelayLoopback:
+      return localization::connection_mode_fn_relay[language];
+    default:
+      return "—";
+  }
+}
+
 std::string FormatResolution(int width, int height) {
   return std::to_string(width) + " × " + std::to_string(height);
 }
@@ -4852,10 +4865,7 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
   const auto mode = props->traversal_mode_.load();
   const bool direct = mode == MiniRtcTraversalP2P &&
                       status == MiniRtcConnectionConnected;
-  stream->set_stats_connection_mode(UiText(mode == MiniRtcTraversalP2P
-      ? localization::connection_mode_direct[localization_language_index_]
-      : mode == MiniRtcTraversalRelay
-          ? localization::connection_mode_relay[localization_language_index_] : "—"));
+  stream->set_stats_connection_mode(UiText(TraversalModeText(mode, localization_language_index_)));
   stream->set_stats_local_endpoint(UiText(direct ? net.local_endpoint : ""));
   std::string remote_endpoint = direct ? net.remote_endpoint : "";
   const auto& session = props->lan_session_;
@@ -7721,11 +7731,9 @@ void GuiApplication::SyncGallery() {
       device.id = UiText(props->lan_session_ ? endpoint(props->DeviceRecordId(), props)
                                              : FormatPeerId(id.c_str()));
       const auto mode = props->lan_session_ ? MiniRtcTraversalP2P : props->traversal_mode_.load();
-      device.mode = UiText(mode == MiniRtcTraversalMode::MiniRtcTraversalP2P
-          ? tr("直连")
-          : mode == MiniRtcTraversalMode::MiniRtcTraversalUnknown
-              ? tr("等待统计")
-              : tr("中继"));
+      device.mode = UiText(mode == MiniRtcTraversalMode::MiniRtcTraversalUnknown
+          ? tr("等待统计")
+          : TraversalModeText(mode, localization_language_index_));
       device.inbound = device.outbound = device.loss = "—";
       device.video_latency = "—";
       // Prefer the wall's own frame path. An independently displayed stream
