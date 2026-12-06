@@ -6105,7 +6105,11 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
     MiniRtcConnectionParams params{};
     params.video_codec = config_center_->GetPreferredVideoCodec();
     params.hardware_acceleration = true;
-    params.turn_mode = static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode());
+    // FN Connect strategy participates here exactly as in CreateConnectionPeer;
+    // without this, saving connection mode would overwrite a forced relay with
+    // the upstream turn mode on the live peer template.
+    params.turn_mode = ResolveEffectiveTurnMode(
+        fn_connect_.get(), static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode()));
     params.desktop_encoding_mode = config_center_->GetDesktopEncodingMode();
     if (params.video_codec != preferred_video_codec_ || params.turn_mode != params_.turn_mode ||
         params.desktop_encoding_mode != params_.desktop_encoding_mode) {
@@ -6116,6 +6120,19 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
         params_.desktop_encoding_mode = params.desktop_encoding_mode;
       } else {
         LOG_ERROR("Failed to apply connection settings without reconnecting");
+      }
+    }
+    // Strategy changes also gate the loopback TURN tunnel; keep it in step
+    // with CreateConnectionPeer so a mode switch takes effect without a peer
+    // recreation. ForceTcp only reaches ICE through the tunnel endpoint.
+    if (fn_connect_) {
+      const auto fn_cfg = fn_connect_->GetConfig();
+      if (fn_connect_->ShouldRunLocalTurnTunnel()) {
+        if (!fn_turn_tunnel_) fn_turn_tunnel_ = std::make_unique<fnconnect::FnTurnTunnel>();
+        fn_turn_tunnel_->Start(fnconnect::NormalizeFnHost(fn_cfg.fn_id),
+                               fn_connect_->GatewayCookieHeader(true));
+      } else if (fn_turn_tunnel_) {
+        fn_turn_tunnel_->Stop();
       }
     }
   }

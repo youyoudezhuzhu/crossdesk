@@ -252,6 +252,30 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
   return true;
 }
 
+MiniRtcTurnMode GuiRuntime::ResolveEffectiveTurnMode(
+    const fnconnect::FnConnectRuntime* fn_connect,
+    MiniRtcTurnMode upstream_turn_mode) {
+  if (!fn_connect) return upstream_turn_mode;
+  const auto fn_cfg = fn_connect->GetConfig();
+  if (!fnconnect::IsFnConnectActive(fn_cfg)) return upstream_turn_mode;
+  if (fn_connect->ShouldRunLocalTurnTunnel()) {
+    // The loopback TURN-over-WSS tunnel carries the FN relay fallback.
+    // AUTO stays direct-first but must keep a working TURN path even when
+    // the upstream mode disables TURN; explicit relay additionally forces
+    // TURN/TCP so ICE cannot settle on a direct pair.
+    return fn_cfg.strategy == fnconnect::ConnectionStrategy::kFnConnectRelay
+               ? MiniRtcTurnForceTcp
+               : MiniRtcTurnAutoUdpTcp;
+  }
+  if (fn_cfg.strategy == fnconnect::ConnectionStrategy::kDirectOnly) {
+    // Forbid every media relay, including the FN Connect tunnel.
+    return MiniRtcTurnDisabled;
+  }
+  // NATIVE_TURN keeps the upstream mode against the external coturn
+  // endpoint; FN enabled without a session keeps whatever was configured.
+  return upstream_turn_mode;
+}
+
 int GuiRuntime::CreateConnectionPeer() {
   // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
   if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
@@ -391,20 +415,16 @@ int GuiRuntime::CreateConnectionPeer() {
   params_.native_video_output = false;
 #endif
   preferred_video_codec_ = config_center_->GetPreferredVideoCodec();
-  params_.turn_mode = static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode());
+  params_.turn_mode =
+      ResolveEffectiveTurnMode(fn_connect_.get(),
+                               static_cast<MiniRtcTurnMode>(config_center_->GetTurnMode()));
   if (fn_active && fn_connect_) {
     const auto fn_cfg = fn_connect_->GetConfig();
     if (fn_connect_->ShouldRunLocalTurnTunnel()) {
       if (!fn_turn_tunnel_) fn_turn_tunnel_ = std::make_unique<fnconnect::FnTurnTunnel>();
       fn_turn_tunnel_->Start(fnconnect::NormalizeFnHost(fn_cfg.fn_id), fn_target.ws_cookie);
-      params_.turn_mode = (fn_cfg.strategy == fnconnect::ConnectionStrategy::kFnConnectRelay)
-                              ? MiniRtcTurnForceTcp
-                              : MiniRtcTurnAutoUdpTcp;
-    } else {
-      if (fn_turn_tunnel_) fn_turn_tunnel_->Stop();
-      if (fn_cfg.strategy == fnconnect::ConnectionStrategy::kDirectOnly) {
-        params_.turn_mode = MiniRtcTurnDisabled;
-      }
+    } else if (fn_turn_tunnel_) {
+      fn_turn_tunnel_->Stop();
     }
   } else if (fn_turn_tunnel_) {
     fn_turn_tunnel_->Stop();

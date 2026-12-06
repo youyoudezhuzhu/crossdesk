@@ -60,6 +60,7 @@ struct Session {
   MiniRtcPeerPtr* controller = nullptr;
   CallbackContext identity_context{this, false}, controller_context{this, true};
   std::string host, log_path, identity_login, controller_login, remote, ws_cookie;
+  int turn_mode = 1;  // MiniRtcTurnAutoUdpTcp until Java passes the strategy-derived mode.
   std::unique_ptr<mobile_controller::DeviceTrustIdentity> trust;
   int port;
   std::atomic<bool> stopping{false};
@@ -308,7 +309,11 @@ MiniRtcParams Parameters(Session* s, bool controller) {
   // MediaCodec returns retained Surface buffers; software fallback returns
   // pooled CPU NV12 with the same ownership contract.
   p.native_video_output = controller;
-  p.turn_mode = MiniRtcTurnAutoUdpTcp;
+  // Java derives the mode from the FN Connect strategy (direct-only disables
+  // TURN, FN Connect relay forces TURN/TCP); keep sane clamping at the boundary.
+  p.turn_mode = s->turn_mode >= MiniRtcTurnDisabled && s->turn_mode <= MiniRtcTurnForceTcp
+                    ? static_cast<MiniRtcTurnMode>(s->turn_mode)
+                    : MiniRtcTurnAutoUdpTcp;
   p.enable_srtp = true;
   p.video_content_type = MiniRtcVideoContentType::ScreenContent;
   p.video_quality = MiniRtcVideoQualityMedium;
@@ -380,8 +385,9 @@ extern "C" JNIEXPORT jstring JNICALL JNI_METHOD(nCheckMobileUpdate)(
   return result ? env->NewStringUTF(result->c_str()) : nullptr;
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
-    JNIEnv* env, jclass, jobject owner, jstring host, jint port, jstring ws_cookie, jstring identity,
-    jstring log_path, jstring certificates, jstring trust_key, jboolean controller_only) {
+    JNIEnv* env, jclass, jobject owner, jstring host, jint port, jstring ws_cookie, jint turn_mode,
+    jstring identity, jstring log_path, jstring certificates, jstring trust_key,
+    jboolean controller_only) {
   try {
     auto s = std::make_unique<Session>();
     s->owner = env->NewGlobalRef(owner);
@@ -391,6 +397,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     s->frame_method = env->GetMethodID(cls, "onNativeVideoFrame", "(JDII)V");
     env->DeleteLocalRef(cls);
     s->host = String(env, host); s->port = port; s->ws_cookie = String(env, ws_cookie);
+    s->turn_mode = turn_mode;
     s->identity_login = String(env, identity); s->log_path = String(env, log_path);
     auto seed = String(env, trust_key);
     struct Clean { std::string& value; ~Clean() { mobile_controller::DeviceTrustIdentity::ClearSecret(value); } } clean{seed};

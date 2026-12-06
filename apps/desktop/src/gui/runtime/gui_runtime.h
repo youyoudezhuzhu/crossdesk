@@ -83,6 +83,13 @@ class GuiRuntime : protected gui_detail::GuiState {
                          const char* label);
   std::shared_ptr<PeerEventHandler> ControllerEvents(const std::string& id);
   std::vector<std::string> ConnectedControllers();
+  // Effective ICE turn mode for the FN Connect strategy: explicit relay
+  // forces TURN/TCP through the loopback tunnel, AUTO keeps a TURN fallback,
+  // direct-only disables TURN entirely. Returns the upstream value unchanged
+  // when FN Connect is inactive or owns no media path.
+  static MiniRtcTurnMode ResolveEffectiveTurnMode(
+      const fnconnect::FnConnectRuntime* fn_connect,
+      MiniRtcTurnMode upstream_turn_mode);
   std::unique_ptr<lan::SessionManager> lan_;
   std::unique_ptr<fnconnect::FnConnectRuntime> fn_connect_;
   std::unique_ptr<fnconnect::FnTurnTunnel> fn_turn_tunnel_;

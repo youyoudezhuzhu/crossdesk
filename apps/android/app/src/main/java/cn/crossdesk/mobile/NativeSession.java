@@ -49,6 +49,7 @@ final class NativeSession implements AutoCloseable {
     private final SecretStore secrets;
     private final RemoteResolutionStore resolutionStore;
     private final String host, scope, wsCookie;
+    private final int turnMode;
     private final boolean direct;
     private final String remote;
     private String password, identity = "";
@@ -90,8 +91,13 @@ final class NativeSession implements AutoCloseable {
     }
 
     NativeSession(Context context, String host, int port, String wsCookie, String remote, String password, Listener listener) {
+        this(context, host, port, wsCookie, miniRtcTurnMode(cn.crossdesk.mobile.fnconnect.FnSessionManager.loadStrategy(context)), remote, password, listener);
+    }
+
+    NativeSession(Context context, String host, int port, String wsCookie, int turnMode, String remote, String password, Listener listener) {
         this.context = context.getApplicationContext(); this.listener = listener;
         this.host = host; this.port = port; this.wsCookie = wsCookie == null ? "" : wsCookie;
+        this.turnMode = turnMode;
         this.remote = remote; this.password = password;
         timeout = () -> fail(remote.isEmpty() ? L10n.tr("服务器连接超时，请检查服务器地址和网络")
                 : L10n.tr("连接超时，请检查设备 ID、服务器及远端在线状态"));
@@ -100,6 +106,15 @@ final class NativeSession implements AutoCloseable {
         secrets = new SecretStore(this.context);
         resolutionStore = new RemoteResolutionStore(this.context);
         documents = new SessionDocuments(this.context);
+    }
+
+    // Mirrors the MiniRtcTurnMode enum: 0 disabled, 1 auto UDP+TCP, 2 force UDP, 3 force TCP.
+    // The FN Connect strategy forces TURN/TCP for explicit relay and disables TURN entirely
+    // for direct-only, matching the desktop ResolveEffectiveTurnMode derivation.
+    static int miniRtcTurnMode(cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy strategy) {
+        if (strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.DIRECT_ONLY) return 0;
+        if (strategy == cn.crossdesk.mobile.fnconnect.FnConnectConfig.ConnectionStrategy.FN_CONNECT_RELAY) return 3;
+        return 1;
     }
     void start() {
         if (started || closed) return;
@@ -112,7 +127,7 @@ final class NativeSession implements AutoCloseable {
                 String certificates = controllerOnly ? "" : exportTrust().getAbsolutePath();
                 File logs = new File(context.getNoBackupFilesDir(), "logs");
                 if (!logs.isDirectory() && !logs.mkdirs()) throw new IllegalStateException("Log directory unavailable");
-                handle = nCreate(this, host, port, wsCookie, identity, logs.getAbsolutePath(), certificates, trustKey(context), controllerOnly);
+                handle = nCreate(this, host, port, wsCookie, turnMode, identity, logs.getAbsolutePath(), certificates, trustKey(context), controllerOnly);
                 if (handle == 0) { fail(L10n.tr("原生连接初始化失败")); return; }
                 nFileDirectory(handle,new File(documents.directory,"received").getAbsolutePath());
                 if (direct) join("");
@@ -447,7 +462,7 @@ final class NativeSession implements AutoCloseable {
     static native boolean nValidAppVersion(String version);
     static native boolean nHasAppUpdate(String version, byte[] releaseJson);
     static native String nCheckMobileUpdate(String version, byte[] releaseJson);
-    private static native long nCreate(NativeSession owner, String host, int port, String wsCookie, String identity, String logs, String roots, String trustKey, boolean controllerOnly);
+    private static native long nCreate(NativeSession owner, String host, int port, String wsCookie, int turnMode, String identity, String logs, String roots, String trustKey, boolean controllerOnly);
     private static native String nGenerateTrustKey();
     private static native String nTrustInfo(String seed, String deviceId);
     static native String directEndpoint(String input);

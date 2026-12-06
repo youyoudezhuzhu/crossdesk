@@ -38,6 +38,23 @@ public final class FnSessionManager {
         syncTurnTunnel();
     }
 
+    // Reads just the persisted strategy without constructing a manager (no tunnel side effects).
+    // Used by NativeSession to derive the native ICE turn mode before peers are created.
+    // A disabled feature must not keep forcing a relay from a stale strategy,
+    // matching the desktop IsFnConnectActive guard.
+    public static FnConnectConfig.ConnectionStrategy loadStrategy(Context context) {
+        try {
+            JSONObject o = new JSONObject(new FnCredentialStore(context).loadSessionJson());
+            if (!o.optBoolean("enabled", false)
+                    || "UPSTREAM_ORIGINAL".equals(o.optString("strategy", "AUTO"))) {
+                return FnConnectConfig.ConnectionStrategy.AUTO;
+            }
+            return FnConnectConfig.ConnectionStrategy.valueOf(o.optString("strategy", "AUTO"));
+        } catch (Exception e) {
+            return FnConnectConfig.ConnectionStrategy.AUTO;
+        }
+    }
+
     public FnConnectConfig getConfig() { return config; }
     public String getUsername() { return username; }
     public boolean hasSession() { return fnosToken != null && !fnosToken.isEmpty(); }
