@@ -251,8 +251,8 @@ jobs:
 
           ## 下载清单
           - **飞牛 NAS 服务端（应用中心 → 手动安装）**
-            - \`crossdeskfnos-0.2.2-fnos-amd64.fpk\` — Intel N150 / x86_64 飞牛 NAS
-            - \`crossdeskfnos-0.2.2-fnos-arm64.fpk\` — ARM64 飞牛 NAS
+            - \`crossdeskfnos-0.2.3-fnos-amd64.fpk\` — Intel N150 / x86_64 飞牛 NAS
+            - \`crossdeskfnos-0.2.3-fnos-arm64.fpk\` — ARM64 飞牛 NAS
           - **Windows 客户端（任选其一）**
             - \`crossdesk-win-x64-${DESKTOP_VER}.exe\` — 安装版
             - \`crossdesk-win-x64-portable-${DESKTOP_VER}.zip\` — 免安装便携版

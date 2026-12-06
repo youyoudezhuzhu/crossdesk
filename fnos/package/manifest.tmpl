@@ -1,5 +1,5 @@
 appname=crossdeskfnos
-version=0.2.2
+version=0.2.3
 display_name=CrossDesk 远程桌面服务端
 desc=CrossDesk × FN Connect 飞牛 NAS 原生服务端（兼容上游 CrossDesk 信令、FN Connect 统一网关与媒体中继、MD3 中文管理后台）
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=crossdeskfnos.main
 ctl_stop=true
 checkport=false
 disable_authorization_path=true
-changelog=v0.2.2: Include user_id in login_challenge for desktop Ed25519 login and move FN Connect mode into network settings across Desktop and Android.
+changelog=v0.2.3: Enforce FN Connect connection mode in ICE on Desktop and Android (relay now actually forces the NAS tunnel) and label the media path precisely: 飞牛转发 vs 原生 TURN 中继 vs P2P 直连.
