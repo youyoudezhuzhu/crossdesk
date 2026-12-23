@@ -49,7 +49,7 @@ std::string LinuxUpdateDownloadUrl(const nlohmann::json& manifest,
     const auto url = download.at("url").get<std::string>();
     if (download.at("filename") == filename &&
         url.rfind(std::string(updater::kDownloadOrigin) + "/", 0) == 0 &&
-        url.ends_with("/" + filename)) {
+        url.rfind("/" + filename) == url.size() - filename.size() - 1) {
       return url;
     }
   } catch (const nlohmann::json::exception&) {

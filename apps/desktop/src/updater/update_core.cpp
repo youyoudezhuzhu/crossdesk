@@ -101,7 +101,11 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
       artifact.filename != ExpectedFilename(platform, artifact.version) ||
       artifact.url.rfind(std::string(kDownloadOrigin) + "/", 0) != 0 ||
       artifact.url.size() <= std::string(kDownloadOrigin).size() + 1 ||
-      artifact.url.ends_with("/" + artifact.filename) == false)
+      artifact.url.rfind("/" + artifact.filename) ==
+          std::string::npos ||
+      artifact.url.rfind("/" + artifact.filename) +
+              artifact.filename.size() + 1 !=
+          artifact.url.size())
     throw std::runtime_error("Invalid update package metadata");
   Unhex(artifact.sha256, 32);
   return artifact;
@@ -153,7 +157,7 @@ std::string DownloadUrl(const std::string& manifest, const std::string& platform
     // accepted.
     if (download.at("version") == version && download.at("filename") == filename &&
         url.rfind(std::string(kDownloadOrigin) + "/", 0) == 0 &&
-        url.ends_with("/" + filename)) return url;
+        url.rfind("/" + filename) == url.size() - filename.size() - 1) return url;
   } catch (const std::exception&) {}
   return kReleasePageUrl;
 }
