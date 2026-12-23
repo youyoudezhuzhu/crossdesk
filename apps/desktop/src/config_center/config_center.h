@@ -211,8 +211,12 @@ class ConfigCenter {
   bool HasValidSignalingProxy() const { return ValidProxySettings(GetProxySettings()); }
   std::string GetSignalServerHost() const;
   int GetSignalServerPort() const;
-  std::string GetDefaultServerHost() const;
-  int GetDefaultSignalServerPort() const;
+  // The official public cloud (api.crossdesk.cn) is no longer a supported
+  // signaling endpoint. These return empty/0 so every remaining caller that
+  // falls back to the public service fails endpoint validation instead of
+  // silently contacting the retired server.
+  std::string GetDefaultServerHost() const { return {}; }
+  int GetDefaultSignalServerPort() const { return 0; }
   static int PublicProxySignalPort();
   bool IsSelfHosted() const;
   bool IsEnableAutostart() const;
@@ -288,9 +292,7 @@ class ConfigCenter {
   std::vector<SignalServer> saved_servers_;
   bool server_list_valid_ = true;
   std::string signal_server_host_ = "";
-  std::string signal_server_host_default_ = "api.crossdesk.cn";
   int signal_server_port_ = 0;
-  int server_port_default_ = 9099;
   bool enable_self_hosted_ = false;
   bool enable_autostart_ = false;
   bool enable_daemon_ = false;

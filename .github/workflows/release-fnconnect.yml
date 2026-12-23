@@ -276,3 +276,30 @@ jobs:
               --notes-file release-notes.md \
               ${PRERELEASE_FLAG}
           fi
+
+      - name: Publish update manifest (gh-pages crossdesk/version.json)
+        shell: bash
+        run: |
+          mkdir -p manifest-work
+          cp release-assets/* manifest-work/
+          # Drop the checksum bundle; only distributable artifacts feed the manifest.
+          rm -f manifest-work/SHA256SUMS.txt manifest-work/*.fpk
+          python3 .github/scripts/update_fnconnect_manifest.py \
+            --tag "${RELEASE_TAG}" --artifacts manifest-work --output version.json
+          cat version.json
+
+          # Publish to the gh-pages branch under crossdesk/version.json so all
+          # clients can fetch https://youyoudezhuzhu.github.io/crossdesk/version.json.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin gh-pages --depth 1 || echo "no gh-pages yet"
+          if git rev-parse --verify origin/gh-pages >/dev/null 2>&1; then
+            git checkout -B gh-pages origin/gh-pages
+          else
+            git checkout -B gh-pages
+          fi
+          mkdir -p crossdesk
+          mv version.json crossdesk/version.json
+          git add crossdesk/version.json
+          git commit -m "chore(update): publish version.json for ${RELEASE_TAG}" || echo "manifest unchanged"
+          git push origin gh-pages

@@ -1505,14 +1505,6 @@ std::string ConfigCenter::GetSignalServerHost() const {
 
 int ConfigCenter::GetSignalServerPort() const { return signal_server_port_; }
 
-std::string ConfigCenter::GetDefaultServerHost() const {
-  return signal_server_host_default_;
-}
-
-int ConfigCenter::GetDefaultSignalServerPort() const {
-  return server_port_default_;
-}
-
 bool ConfigCenter::IsSelfHosted() const { return enable_self_hosted_; }
 
 bool ConfigCenter::IsEnableAutostart() const {

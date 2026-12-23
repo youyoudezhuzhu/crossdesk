@@ -154,7 +154,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private AlertDialog remoteUpdateDialog;
     private AlertDialog privacyUnlockDialog, windowsUnlockDialog;
     private RemoteVersionCheck remoteVersionCheck;
-    private String host, connectedRemote="", hostPlatform="", remoteClipboard="", pendingPassword="", page="home";
+    private String host="", connectedRemote="", hostPlatform="", remoteClipboard="", pendingPassword="", page="home";
     private int port,selectedDisplay;
     private JSONArray displays=new JSONArray();
     private boolean muted,ready,rememberPassword;
@@ -234,7 +234,10 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             pageHost.getViewTreeObserver().addOnGlobalLayoutListener(this::syncKeyboardCapture);
             pageHost.getViewTreeObserver().addOnGlobalFocusChangeListener((old, next) -> syncKeyboardCapture());
         }
-        host=preferences.getString("host","api.crossdesk.cn");port=preferences.getInt("port",9099);
+        // The official cloud (api.crossdesk.cn) is retired. Stored values are
+        // honored only when they name a self-hosted server; ID connections
+        // otherwise go through FN Connect or are unavailable.
+        host=preferences.getString("host","");port=preferences.getInt("port",0);
         physicalKeyboard.setRightCtrlAsWin(preferences.getBoolean(RIGHT_CTRL_AS_WIN, false));
         physicalKeyboard.setAltCapsAsAltTab(preferences.getBoolean(ALT_CAPS_AS_ALT_TAB, false));
         mouseBackAsRightClick = preferences.getBoolean(MOUSE_BACK_AS_RIGHT_CLICK, false);
@@ -969,6 +972,13 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         wakeOffer=null;
         connectedRemote=id;pendingPassword=rememberPassword?secret:"";ready=false;muted=false;selectedDisplay=0;hostPlatform="";keyboardProfile="";mappedKeys.clear();mappedShortcuts.clear();remoteClipboard="";displays=new JSONArray();preferences.edit().putString("lastRemote",id).apply();
         if (!id.contains(":")) {
+            // ID connections require FN Connect signaling or a self-hosted
+            // server; the official cloud is retired.
+            if (!fnSession().isActiveForSignaling() && host.isEmpty()) {
+                pendingPassword="";
+                toast(L10n.tr("ID 连接需登录飞牛远程，或在服务器设置中填写自建服务器"));
+                return;
+            }
             ensureSignaling();
             if(signaling==null){pendingPassword="";toast(L10n.tr("请先完成联网授权"));return;}
         }
@@ -1372,10 +1382,10 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     }
 
     private void serverSettings(LinearLayout content, boolean expanded) {
-        boolean custom = !host.equals("api.crossdesk.cn") || port != 9099;
+        boolean custom = !host.isEmpty() || port > 0;
         LinearLayout card = section(content, "", MobileUi.SETTINGS_CARD_RADIUS);
         String title = L10n.tr("服务器");
-        LinearLayout header = linkRow(card, title, custom ? L10n.tr("自定义") : L10n.tr("默认"));
+        LinearLayout header = linkRow(card, title, custom ? L10n.tr("自定义") : L10n.tr("未设置"));
         TextView detail = (TextView) header.getChildAt(1);
         TextView arrow = (TextView) header.getChildAt(2);
         arrow.setText("›");
@@ -1391,15 +1401,12 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         LinearLayout form = column();
         form.setPaddingRelative(dp(16), 0, dp(16), dp(12));
         fields.addView(form);
-        Switch toggle = new Switch(this);
-        toggle.setId(R.id.custom_server);
-        toggle.setText(L10n.tr("使用自定义服务器"));
-        toggle.setTextSize(16);
-        toggle.setTextColor(ui.ink);
-        toggle.setSwitchPadding(dp(12));
-        toggle.setMinimumHeight(dp(48));
-        toggle.setChecked(custom);
-        form.addView(toggle, ui.size(-1, -2));
+        // The official cloud is retired; the server card now always edits a
+        // self-hosted endpoint and FN Connect handles ID signaling instead.
+        TextView selfHostHint = text(L10n.tr("自建服务器。ID 连接请使用飞牛远程（FN Connect）。"), 13, false);
+        selfHostHint.setTextColor(ui.secondary);
+        form.addView(selfHostHint);
+        ui.gap(form, 8);
 
         LinearLayout endpoint = column();
         form.addView(endpoint);
@@ -1409,14 +1416,6 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         ui.gap(endpoint, 12);
         EditText number = serverField(endpoint, R.id.server_port, L10n.tr("服务器端口"), "9099", InputType.TYPE_CLASS_NUMBER);
         number.setText(custom ? String.valueOf(port) : "");
-        ui.gap(endpoint, 12);
-        endpoint.setVisibility(custom ? View.VISIBLE : View.GONE);
-        toggle.setOnCheckedChangeListener((button, checked) -> {
-            endpoint.setVisibility(checked ? View.VISIBLE : View.GONE);
-            String value = checked ? L10n.tr("自定义") : L10n.tr("默认");
-            detail.setText(value);
-            header.setContentDescription(title + "，" + value);
-        });
 
         EditText proxy = serverField(form, R.id.network_proxy, L10n.tr("网络代理"), "proxy:8080", addressType);
         proxy.setText(preferences.getString(NativeSession.PROXY_PREFERENCE, ""));
@@ -1431,12 +1430,12 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         sessionProxy.setChecked(preferences.getBoolean(NativeSession.SESSION_PROXY_PREFERENCE, false));
         form.addView(sessionProxy);
         Runnable saveAndCollapse = () -> {
-            if (!saveNetworkSettings(toggle.isChecked(), address, number, proxy, sessionProxy.isChecked())) return;
+            if (!saveNetworkSettings(true, address, number, proxy, sessionProxy.isChecked())) return;
             hideKeyboard();
             fields.setVisibility(View.GONE);
             arrow.setRotation(0);
-            boolean savedCustom = !host.equals("api.crossdesk.cn") || port != 9099;
-            toggle.setChecked(savedCustom);
+            boolean savedCustom = !host.isEmpty() || port > 0;
+            detail.setText(savedCustom ? L10n.tr("自定义") : L10n.tr("未设置"));
             address.setText(savedCustom ? host : "");
             number.setText(savedCustom ? String.valueOf(port) : "");
             proxy.setText(preferences.getString(NativeSession.PROXY_PREFERENCE, ""));
@@ -1451,7 +1450,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             }
         });
         backAction = () -> {
-            if (fields.getVisibility() != View.VISIBLE || saveNetworkSettings(toggle.isChecked(), address, number, proxy, sessionProxy.isChecked())) {
+            if (fields.getVisibility() != View.VISIBLE || saveNetworkSettings(true, address, number, proxy, sessionProxy.isChecked())) {
                 hideKeyboard();
                 home("");
             }
@@ -1523,17 +1522,26 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         return new SegmentedControl(ui,titles,selected,enabled,changed);
     }
     private boolean saveNetworkSettings(boolean custom, EditText address, EditText number, EditText proxy, boolean full) {
-        String name = "api.crossdesk.cn";
-        int value = 9099;
+        // Empty fields clear the self-hosted endpoint (FN Connect only). The
+        // retired official cloud host is rejected as a value.
+        String name = "";
+        int value = 0;
         if (custom) {
             name = address.getText().toString().trim();
-            if (name.length() > 253 || !name.matches("[A-Za-z0-9.-]+") || name.startsWith(".") || name.endsWith(".")) {
-                address.setError(L10n.tr("填写主机名或 IPv4 地址，不含协议和路径"));
-                return false;
+            if (name.isEmpty()) {
+                try { value = Integer.parseInt(number.getText().toString().trim()); }
+                catch (NumberFormatException ignored) { value = 0; }
+                if (value != 0) { number.setError(L10n.tr("填写服务器地址或同时清空两栏")); return false; }
+            } else {
+                if (name.equals("api.crossdesk.cn") || name.length() > 253 ||
+                        !name.matches("[A-Za-z0-9.-]+") || name.startsWith(".") || name.endsWith(".")) {
+                    address.setError(L10n.tr("填写主机名或 IPv4 地址，不含协议和路径"));
+                    return false;
+                }
+                try { value = Integer.parseInt(number.getText().toString().trim()); }
+                catch (NumberFormatException e) { number.setError(L10n.tr("请输入 1–65535 范围内的端口")); return false; }
+                if (value < 1 || value > 65535) { number.setError(L10n.tr("端口范围为 1–65535")); return false; }
             }
-            try { value = Integer.parseInt(number.getText().toString()); }
-            catch (NumberFormatException e) { number.setError(L10n.tr("请输入 1–65535 范围内的端口")); return false; }
-            if (value < 1 || value > 65535) { number.setError(L10n.tr("端口范围为 1–65535")); return false; }
         }
         String normalized = NativeSession.normalizeProxy(proxy.getText().toString(), full);
         if (normalized == null) {
@@ -1796,6 +1804,12 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     }
     private void ensureSignaling(){
         if(!foreground||!preferences.getBoolean("networkConsent",false))return;
+        // The official cloud is retired: without FN Connect or a self-hosted
+        // server there is no signaling destination to connect to.
+        if(!fnSession().isActiveForSignaling() && host.isEmpty()){
+            if(signaling!=null||signalState!=-1)stopSignaling();
+            return;
+        }
         if(signaling!=null&&!signaling.isClosed()&&signalingServer.equals(serverKey())
                 && signaling.proxyRemoteSession == preferences.getBoolean(NativeSession.SESSION_PROXY_PREFERENCE, false)
                 && signaling.signalingProxy.equals(preferences.getString(NativeSession.PROXY_PREFERENCE, ""))) return;
@@ -1814,8 +1828,10 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private void renderSignaling(){
         boolean consent=preferences.getBoolean("networkConsent",false);
         boolean connected=consent&&signalError.isEmpty()&&signalState==1;
+        boolean noServer=consent&&!fnSession().isActiveForSignaling()&&host.isEmpty();
         String label;int tint=ui.warning,background=ui.warningSurface;
         if(!consent)label=L10n.tr("等待隐私授权");
+        else if(noServer){label=L10n.tr("未配置服务器 · 登录飞牛远程或填写自建服务器");}
         else if(!signalError.isEmpty()){label=signalError.contains("TLS")?L10n.tr("证书校验失败 · 点击重试"):L10n.tr("连接失败 · 点击重试");tint=ui.red;background=ui.errorSurface;}
         else if(connected){label=L10n.tr("已连接服务器");tint=ui.green;background=ui.successSurface;}
         else if(signalState==7)label=L10n.tr("服务器升级中");

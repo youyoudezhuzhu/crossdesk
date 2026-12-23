@@ -437,7 +437,8 @@ void DownloadPackage(const Artifact& artifact, const fs::path& destination,
                      const HttpProxyRoute& proxy, const DownloadCallbacks& callbacks) {
   if (!proxy.valid) throw std::runtime_error("Update proxy configuration unavailable");
   if (!artifact.size || artifact.size > kMaxPackageSize ||
-      artifact.url != std::string(kDownloadOrigin) + "/" + artifact.filename)
+      artifact.url.rfind(std::string(kDownloadOrigin) + "/", 0) != 0 ||
+      !artifact.url.ends_with("/" + artifact.filename))
     throw std::runtime_error("Invalid update request");
   if (!InitializeCurl()) throw std::runtime_error("Cannot initialize update download");
   const auto deadline = Clock::now() + kTimeout;

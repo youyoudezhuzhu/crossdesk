@@ -130,6 +130,7 @@
 #include "ui/ui_localization.h"
 #include "ui/ui_theme.h"
 #include "update_checker.h"
+#include "updater/update_core.h"
 #if CROSSDESK_HAS_UPDATER
 #include "updater/update_controller.h"
 #endif
@@ -3439,7 +3440,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_remove_server([this, main, gallery_window] {
     auto& draft = server_drafts_[gallery_window];
     const int index = main->get_server_edit_index();
-    if (index <= 0 || index >= static_cast<int>(draft.size()) ||
+    if (index < 0 || index >= static_cast<int>(draft.size()) ||
         draft[index].Key() == config_center_->ActiveServer().Key()) return;
     const int selected = main->get_server_index();
     draft.erase(draft.begin() + index);
@@ -3468,7 +3469,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_open_manual_download([this] {
     const auto& latest = update_checker_->latest();
     OpenUrl(latest && !latest->download_url.empty() ? latest->download_url
-                                                   : "https://crossdesk.cn");
+                                                   : updater::kReleasePageUrl);
   });
   main->on_open_download([this, main] {
 #if CROSSDESK_HAS_UPDATER
@@ -3512,7 +3513,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     const std::string link(url);
     if (link.starts_with("https://")) OpenUrl(link);
   });
-  main->on_open_website([this] { OpenUrl("https://crossdesk.cn"); });
+  main->on_open_website([this] { OpenUrl(updater::kReleasePageUrl); });
   main->on_prepare_vb_cable([this] {
 #ifdef _WIN32
     std::lock_guard lock(incoming_microphone_mutex_);
@@ -9235,17 +9236,19 @@ int ServerIndex(const std::vector<SignalServer>& servers, const std::string& key
 }
 
 std::vector<SignalServer> ServerOptions(const ConfigCenter& config) {
+  // The retired official cloud is no longer offered as an option; the list
+  // only contains self-hosted servers (plus the active FN mirror endpoint).
   auto servers = config.SavedServers();
-  servers.insert(servers.begin(), SignalServer{});
   const auto active = config.ActiveServer();
-  if (ServerIndex(servers, active.Key()) < 0) servers.push_back(active);
+  if (ServerIndex(servers, active.Key()) < 0 && !active.Public()) servers.push_back(active);
   return servers;
 }
 
 auto ServerLabels(const std::vector<SignalServer>& servers, int language) {
   auto model = std::make_shared<slint::VectorModel<slint::SharedString>>();
   for (const auto& server : servers) {
-    std::string label = server.Public() ? localization::server_public[language] : server.Key();
+    if (server.Public()) continue;  // Retired official cloud: never listed.
+    std::string label = server.Key();
     if (!server.name.empty()) label = server.name + " · " + label;
     model->push_back(UiText(label));
   }
@@ -9270,10 +9273,22 @@ void GuiApplication::RefreshServerDraft(bool gallery, int index) {
 }
 
 void GuiApplication::SelectDraftServer(bool gallery, int index) {
-  if (index < 0 || index >= static_cast<int>(server_drafts_[gallery].size())) return;
   auto& window = ui_->Window(gallery);
+  const auto& draft = server_drafts_[gallery];
+  if (draft.empty()) {
+    // No self-hosted servers yet: nothing is selected, and the save path
+    // treats index < 0 as "no server switch". The Slint property defaults
+    // to 0, which would otherwise point past the end of the empty list.
+    window->set_server_index(-1);
+    window->set_self_hosted_enabled(true);
+    EditDraftServer(gallery, -1);
+    return;
+  }
+  if (index < 0 || index >= static_cast<int>(draft.size())) return;
   window->set_server_index(index);
-  window->set_self_hosted_enabled(index > 0);
+  // The retired official cloud (the old index-0 entry) no longer exists in
+  // the list; every remaining entry is a self-hosted server.
+  window->set_self_hosted_enabled(true);
   EditDraftServer(gallery, index);
 }
 
@@ -9295,7 +9310,7 @@ bool GuiApplication::ValidateSelfHostedSettingsFromUi(bool gallery) {
   const int index = window->get_server_edit_index();
   auto parsed = SignalServer::Parse(std::string(window->get_server_host()),
       ParsePort(window->get_server_port()).value_or(0), std::string(window->get_server_nickname()));
-  if (!parsed || index < -1 || index == 0 || index >= static_cast<int>(draft.size())) {
+  if (!parsed || index < -1 || index >= static_cast<int>(draft.size())) {
     window->set_self_host_settings_error(UiText(
         localization::self_hosted_address_invalid[localization_language_index_]));
     return false;
@@ -9351,8 +9366,10 @@ bool GuiApplication::SaveSettingsFromUi(bool gallery_window) {
   auto& window = ui_->Window(gallery_window);
   const auto& draft = server_drafts_[gallery_window];
   const int index = window->get_server_index();
-  if (index < 0 || index >= static_cast<int>(draft.size())) return false;
-  const auto target = draft[index];
+  // An empty list is valid: no self-hosted server selected yet, nothing to
+  // switch. Everything else still saves.
+  if (index >= 0 && index >= static_cast<int>(draft.size())) return false;
+  const auto target = index >= 0 ? draft[index] : SignalServer{};
   const bool switching = target.Key() != config_center_->ActiveServer().Key();
   if (server_switching_ || draft_server_key_[gallery_window] != config_center_->ActiveServer().Key() ||
       ((switching || server_draft_dirty_[gallery_window]) && ui_->Window(!gallery_window)->get_settings_open()) ||
@@ -9421,9 +9438,15 @@ void GuiApplication::FinishHostProxySave(uint64_t request, bool accepted) {
   ui_->Window(true)->set_host_proxy_save_pending(false);
   auto& window = ui_->Window(host_proxy_save_gallery_);
   if (accepted) {
-    const auto target = server_drafts_[host_proxy_save_gallery_].at(window->get_server_index());
-    ApplySettingsFromConfig(true);
-    if (target.Key() != config_center_->ActiveServer().Key()) SwitchServer(target);
+    const auto& server_draft = server_drafts_[host_proxy_save_gallery_];
+    const int server_index = window->get_server_index();
+    if (server_index >= 0 && server_index < static_cast<int>(server_draft.size())) {
+      const auto& target = server_draft.at(static_cast<size_t>(server_index));
+      ApplySettingsFromConfig(true);
+      if (target.Key() != config_center_->ActiveServer().Key()) SwitchServer(target);
+    } else {
+      ApplySettingsFromConfig(true);
+    }
     if (window->get_proxy_draft_version() == host_proxy_draft_version_) {
       ResetSettingsUi(host_proxy_save_gallery_);
       window->set_settings_open(false);
@@ -9645,9 +9668,12 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     }
   }
   const auto& servers = server_drafts_[gallery_window];
+  const int server_index = main->get_server_index();
+  const bool server_valid = server_index >= 0 && server_index < static_cast<int>(servers.size());
   if (change_ip_only &&
       (proxy_changed ||
-       servers.at(main->get_server_index()).Key() != config_center_->ActiveServer().Key() ||
+       !server_valid ||
+       servers.at(static_cast<size_t>(server_index)).Key() != config_center_->ActiveServer().Key() ||
        (fn_connect_ &&
         requested_mode != StrategyToModeIndex(fn_connect_->GetConfig().strategy)))) {
     main->set_settings_save_error(UiText(localization::ip_only_save_separately[localization_language_index_]));

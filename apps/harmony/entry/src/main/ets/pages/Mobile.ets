@@ -79,7 +79,7 @@ struct Mobile {
       this.editingProxy = this.state.signalingProxy;
       this.proxyRemoteSession = this.state.proxyRemoteSession;
       this.editingServer = this.state.server; this.editingPort = this.state.port;
-      this.customServer = this.state.server !== 'api.crossdesk.cn' || this.state.port !== '9099';
+      this.customServer = this.state.server !== '' || this.state.port !== '0';
       this.previewToggle = this.state.previews;
     }
     this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => this.controller?.navigate(page));
@@ -577,7 +577,7 @@ struct Mobile {
             Toggle({ type: ToggleType.Switch, isOn: this.customServer }).selectedColor(this.theme.switchFill)
               .margin(0).onChange((value: boolean) => {
                 this.customServer = value;
-                if (!value) { this.editingServer = 'api.crossdesk.cn'; this.editingPort = '9099'; }
+                if (!value) { this.editingServer = ''; this.editingPort = '0'; }
               }).accessibilityText(tr("使用自定义服务器"))
           }.constraintSize({ minHeight: 48 }).width('100%')
           Column({ space: 12 }) {
@@ -663,7 +663,7 @@ struct Mobile {
         this.ValueRow(tr("版本"), this.state.version)
         this.SettingRow(tr("复制诊断 ID"), '', () => this.controller?.copyDiagnostics(false))
         this.SettingRow(tr("复制最近故障信息"), '', () => this.controller?.copyDiagnostics(true))
-        if (this.state.update) { this.Rule(); this.SettingRow(tr("新版本可用"), `v${this.state.update}`, () => this.controller?.platform.openLink('https://crossdesk.cn')) }
+        if (this.state.update) { this.Rule(); this.SettingRow(tr("新版本可用"), `v${this.state.update}`, () => this.controller?.platform.openLink('https://github.com/youyoudezhuzhu/crossdesk/releases/latest')) }
         if (this.state.updateStatus) { this.Footer(this.state.updateStatus) }
         this.Rule()
         this.Action(tr("检查更新"), () => this.controller?.checkLocal(true))

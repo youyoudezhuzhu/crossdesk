@@ -90,7 +90,9 @@ export class MobileState {
   wakeBusy: boolean = false;
   wakeStatus: string = '';
   notice: string = '';
-  server: string = 'api.crossdesk.cn';
+  // The official cloud is retired: an empty server means no self-hosted
+  // endpoint configured, and ID signaling requires FN Connect.
+  server: string = '';
   proxyRemoteSession: boolean = false;
   signalingProxy: string = '';
   port: string = '9099';
@@ -256,7 +258,9 @@ export class MobileController {
     this.context = context; this.store = new MobileStore(context);
     this.resolutionStore = new RemoteResolutionStore((key: string) => this.store.text(key, '[]'),
       (key: string, value: string) => this.store.put(key, value));
-    this.state.consent = this.store.flag('consent'); this.state.server = this.store.text('server', 'api.crossdesk.cn');
+    this.state.consent = this.store.flag('consent');
+    const storedServer = this.store.text('server');
+    this.state.server = storedServer === 'api.crossdesk.cn' ? '' : storedServer;
     this.state.signalingProxy = this.store.text('signalingProxy');
     this.state.proxyRemoteSession = this.store.flag('proxyRemoteSession');
     this.state.port = this.store.text('port', '9099'); this.state.remote = this.store.text('lastRemote');
@@ -323,6 +327,9 @@ export class MobileController {
   destroy(): void { this.foreground = false; this.end(''); this.stopSignal(); this.platform.dispose(); if (this.timer >= 0) clearTimeout(this.timer); this.timer = -1; }
   private async ensureSignal(): Promise<void> {
     if (!this.foreground || !this.state.consent || this.started || this.starting) return;
+    // The official cloud is retired; without a self-hosted server there is no
+    // ID signaling destination (direct IP/LAN connections still work).
+    if (!this.state.server) return;
     this.starting = true; const session = ++this.session, scope = this.scope();
     try {
       let identity = await this.store.secret(`identity:${scope}`);
@@ -353,19 +360,24 @@ export class MobileController {
   reconnect(): void { if (!this.state.consent) { this.state.modal = 'consent'; return; } this.stopSignal(); this.ensureSignal(); }
   saveSettings(server: string, port: string, proxy: string = this.state.signalingProxy, full: boolean = this.state.proxyRemoteSession): boolean {
     server = server.trim(); const number = Number(port);
-    if (!server || server.length > 253 || /[\s/@?#]/.test(server) || !Number.isInteger(number) || number < 1 || number > 65535) {
+    // An empty pair clears the self-hosted endpoint (FN Connect only). The
+    // retired official cloud is rejected as a value.
+    const clear = !server && (!port || port === '0');
+    if (!clear && (!server || server === 'api.crossdesk.cn' || server.length > 253 || /[\s/@?#]/.test(server) ||
+        !Number.isInteger(number) || number < 1 || number > 65535)) {
       this.toast(tr("请输入有效的服务器地址和端口")); return false;
     }
     const normalized = proxy === '' ? '' : bridge.mobileNormalizeProxy(proxy, full);
     if (normalized === undefined) {
       this.toast(tr("请检查代理地址和账号设置。")); return false;
     }
-    const serverChanged = server !== this.state.server || port !== this.state.port;
+    const storedPort = clear ? '0' : port;
+    const serverChanged = server !== this.state.server || storedPort !== this.state.port;
     const enabled = full && normalized.length > 0;
     if (serverChanged || normalized !== this.state.signalingProxy || enabled !== this.state.proxyRemoteSession) {
       this.store.put('proxyRemoteSession', enabled); this.state.proxyRemoteSession = enabled;
-      this.store.put('server', server); this.store.put('port', port); this.store.put('signalingProxy', normalized);
-      this.state.server = server; this.state.port = port; this.state.signalingProxy = normalized;
+      this.store.put('server', server); this.store.put('port', storedPort); this.store.put('signalingProxy', normalized);
+      this.state.server = server; this.state.port = storedPort; this.state.signalingProxy = normalized;
       this.end(''); this.stopSignal();
       if (serverChanged) { this.state.recentFilter = undefined; this.inbox.reset(); this.history(); }
       this.ensureSignal();
@@ -504,6 +516,12 @@ export class MobileController {
     if (this.state.connecting || this.state.ready) return;
     if (!this.state.consent || (!/^[0-9]{9}$/.test(this.state.remote) &&
         (!bridge.mobileDirectEndpoint(this.state.remote) || !/^[A-Za-z0-9]{6}$/.test(password))) || !password || password.length > 128 || password.includes('@')) { this.toast(tr("请输入有效的访问密码")); return; }
+    // The official cloud is retired: ID connections need a self-hosted server
+    // configured (FN Connect support on HarmonyOS is not built yet).
+    if (/^[0-9]{9}$/.test(this.state.remote) && !this.state.server) {
+      this.toast(tr("ID 连接需先在设置中填写自建服务器"));
+      return;
+    }
     this.joinSent = false; this.connection++; this.connectingId = this.state.remote; this.pendingPassword = password;
     this.resolutionScope = this.scope();
     this.microphoneKey = MobileStore.microphoneKey(this.resolutionScope, this.connectingId);

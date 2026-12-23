@@ -32,11 +32,12 @@ struct GuiApplication::ServerTrial {
   bool Start(GuiApplication& app, const SignalServer& target) {
     trust = app.trusted_devices_.get();
     MiniRtcParams params{};
-    const auto host = target.Public() ? app.config_center_->GetDefaultServerHost() : target.host;
+    // The retired official cloud is not a valid switch target.
+    if (target.Public()) return false;
+    const auto& host = target.host;
     if (!trust || host.size() >= sizeof(params.signal_server_ip)) return false;
     std::memcpy(params.signal_server_ip, host.c_str(), host.size() + 1);
-    params.signal_server_port =
-        target.Public() ? app.config_center_->GetDefaultSignalServerPort() : target.port;
+    params.signal_server_port = target.port;
     params.user_id = credential.data();
     params.user_data = this;
     params.on_signal_exchange = [](MiniRtcSignalExchangeStage stage, const char* message, size_t size,
@@ -304,7 +305,7 @@ std::string GuiApplication::ServerCommand(const std::string& command) {
       "server reuse|new host:port[/path] old-id | server cancel";
   const auto active = config_center_->ActiveServer().Key();
   if (command == "list") {
-    std::string list = active.empty() ? "* public" : "  public";
+    std::string list = active.empty() ? "* (none - FN Connect inactive)" : "*";
     for (const auto& item : config_center_->SavedServers())
       list += (item.Key() == active ? "\n* " : "\n  ") + item.Key() + " " + item.name;
     return list;
@@ -320,7 +321,7 @@ std::string GuiApplication::ServerCommand(const std::string& command) {
     const auto key = change.target.Public() ? "public" : change.target.Key();
     switch (change.state) {
       case SwitchState::Idle:
-        return "server " + (active.empty() ? "public" : active);
+        return "server " + (active.empty() ? "(none - FN Connect inactive)" : active);
       case SwitchState::Connecting:
         return "connecting " + key;
       case SwitchState::Confirm:
@@ -345,9 +346,11 @@ std::string GuiApplication::ServerCommand(const std::string& command) {
   if (!(in >> verb >> address)) return help;
   const bool select = verb == "use";
   if ((!select && ((verb != "reuse" && verb != "new") || !(in >> id))) || in >> extra) return help;
-  const auto server = address == "public" && select ? std::optional<SignalServer>(SignalServer{})
+  // The retired official cloud is not selectable; "public" stays accepted by
+  // the grammar only to report an explicit error instead of a parse failure.
+  const auto server = address == "public" && select ? std::nullopt
                                                     : SignalServer::Parse(address, 0);
-  if (!server) return help;
+  if (!server) return address == "public" ? "the public cloud server is no longer available; use FN Connect or a self-hosted server" : help;
   // A rejection at startup belongs to the live registration, without a
   // candidate switch. Use the existing one-shot recovery on that peer.
   if (server->Key() == active && CanRegisterDevice()) {

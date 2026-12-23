@@ -99,7 +99,9 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
     throw std::runtime_error("Update platform/version does not match this installation");
   if (!artifact.size || artifact.size > kMaxPackageSize ||
       artifact.filename != ExpectedFilename(platform, artifact.version) ||
-      artifact.url != std::string(kDownloadOrigin) + "/" + artifact.filename)
+      artifact.url.rfind(std::string(kDownloadOrigin) + "/", 0) != 0 ||
+      artifact.url.size() <= std::string(kDownloadOrigin).size() + 1 ||
+      artifact.url.ends_with("/" + artifact.filename) == false)
     throw std::runtime_error("Invalid update package metadata");
   Unhex(artifact.sha256, 32);
   return artifact;
@@ -145,11 +147,15 @@ std::string DownloadUrl(const std::string& manifest, const std::string& platform
   try {
     const auto download = nlohmann::json::parse(manifest).at("downloads").at(platform);
     const auto filename = ExpectedFilename(platform, version);
-    const auto url = std::string(kDownloadOrigin) + "/" + filename;
+    const auto url = download.at("url").get<std::string>();
+    // GitHub release assets live under a tag directory; the manifest carries
+    // the complete URL. Only the exact artifact of the advertised version is
+    // accepted.
     if (download.at("version") == version && download.at("filename") == filename &&
-        download.at("url") == url) return url;
+        url.rfind(std::string(kDownloadOrigin) + "/", 0) == 0 &&
+        url.ends_with("/" + filename)) return url;
   } catch (const std::exception&) {}
-  return "https://crossdesk.cn";
+  return kReleasePageUrl;
 }
 
 std::string SignedDownload(const std::string& manifest, const std::string& platform) {

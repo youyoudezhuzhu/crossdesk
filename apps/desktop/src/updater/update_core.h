@@ -20,7 +20,13 @@ namespace crossdesk::updater {
 namespace fs = std::filesystem;
 
 inline constexpr std::uint64_t kMaxPackageSize = 2ULL * 1024 * 1024 * 1024;
-inline constexpr char kDownloadOrigin[] = "https://downloads.crossdesk.cn";
+// This fork distributes updates through its own GitHub releases; the manifest
+// lives in the repository and every artifact URL points at the release that
+// published it.
+inline constexpr char kDownloadOrigin[] =
+    "https://github.com/youyoudezhuzhu/crossdesk/releases/download";
+inline constexpr char kReleasePageUrl[] =
+    "https://github.com/youyoudezhuzhu/crossdesk/releases/latest";
 
 struct Artifact {
   std::string platform;

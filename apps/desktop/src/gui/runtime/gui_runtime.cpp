@@ -547,10 +547,12 @@ int GuiRuntime::CreateConnectionPeer() {
           "Using empty id for self-hosted server, server will assign new id");
     }
   } else {
-    signal_server_ip = config_center_->GetDefaultServerHost();
-    signal_server_port = config_center_->GetDefaultSignalServerPort();
-    settings_.ActivateCachedPublicIdentity();
-    params_.user_id = client_id_with_password_;
+    // The official public cloud is retired. ID connections now require an FN
+    // Connect session or a self-hosted endpoint; without either, refuse to
+    // build a signaling peer instead of contacting a dead server.
+    LOG_INFO("No signaling destination: official cloud removed; use FN Connect or a self-hosted server");
+    HideDeviceIdentity();
+    return 0;
   }
 
   fnconnect::SignalingTarget fn_target;
