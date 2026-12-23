@@ -1,0 +1,30 @@
+{
+  "downloads": {
+    "android-arm64": {
+      "version": "1.7.13-20261223",
+      "releaseDate": "2026-12-23",
+      "size": 31051594,
+      "sha256": "63d701d64a408a29f78c0b8f10fbb7976b3c6d17c06f6f2a08974f3e38958fd7",
+      "url": "https://github.com/youyoudezhuzhu/crossdesk/releases/download/fnconnect-v0.2.4/crossdesk-android-arm64-debug-v1.7.13-20261223.apk"
+    },
+    "windows-x64-portable": {
+      "version": "1.7.13-20261223",
+      "releaseDate": "2026-12-23",
+      "size": 31047423,
+      "sha256": "4ce8744df551791ba15154c38cb19ab0ebc56fc96970d56beaf3a55078636cd9",
+      "url": "https://github.com/youyoudezhuzhu/crossdesk/releases/download/fnconnect-v0.2.4/crossdesk-win-x64-portable-v1.7.13-20261223.zip"
+    },
+    "windows-x64": {
+      "version": "1.7.13-20261223",
+      "releaseDate": "2026-12-23",
+      "size": 23236580,
+      "sha256": "9f07d2428dfd5b21c14ac05e51b52a684a6e403e30ffd6cedf505d62fbc61eff",
+      "url": "https://github.com/youyoudezhuzhu/crossdesk/releases/download/fnconnect-v0.2.4/crossdesk-win-x64-v1.7.13-20261223.exe"
+    }
+  },
+  "version": "1.7.13-20261223",
+  "releaseDate": "2026-12-23",
+  "patch": 0,
+  "latest_version": "1.7.13-20261223",
+  "tagName": "fnconnect-v0.2.4"
+}
