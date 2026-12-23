@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
   workflow_call:
 
+# Supersede older pushes to the same branch. Keep tag, manual and other runs independent.
+concurrency:
+  group: cli-native-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+
 permissions:
   contents: read
 
@@ -42,14 +47,15 @@ jobs:
     env:
       XMAKE_VERSION: "3.1.1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: 22
           package-manager-cache: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
       - name: Check shared CLI and MCP version
@@ -62,7 +68,7 @@ jobs:
           printf 'version=%s\n' "${ImageVersion:?Missing GitHub runner image version}" >> "$GITHUB_OUTPUT"
           # Keep installed packages separate from the project's build/config state.
           printf 'XMAKE_PKG_INSTALLDIR=%s/crossdesk-cli-packages\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: xmake-io/github-action-setup-xmake@v1
+      - uses: xmake-io/github-action-setup-xmake@v1.2.5
         with:
           xmake-version: ${{ env.XMAKE_VERSION }}
           actions-cache-folder: ${{ runner.temp }}/crossdesk-cli-xmake-toolchain
@@ -118,18 +124,20 @@ jobs:
       # same toolchain, build settings and local recipes/patches.
       - name: Restore native dependencies
         id: native-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ${{ env.XMAKE_PKG_INSTALLDIR }}
           key: ${{ steps.dependency-key.outputs.key }}
           restore-keys: ${{ steps.dependency-key.outputs.prefix }}
+      - name: Test dependency setup error handling
+        run: python .github/scripts/test_configure_cli_dependencies.py
       - name: Configure native dependencies
-        run: xmake f -y --import="${{ runner.temp }}/crossdesk-cli-config.lua"
+        run: python .github/scripts/configure_cli_dependencies.py --import="${{ runner.temp }}/crossdesk-cli-config.lua"
       # xmake f installs required packages. Save before compiling or packaging the CLI,
       # so failures in those later steps do not discard successfully installed dependencies.
       - name: Save native dependencies
         if: steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v5.1.0
         with:
           path: ${{ env.XMAKE_PKG_INSTALLDIR }}
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
@@ -141,8 +149,9 @@ jobs:
       - name: Report native environment
         run: xmake run crossdesk-cli doctor --json
       - name: Package native program and npm entry
+        id: cli-pack
         run: npm --prefix apps/cli run pack:npm
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6.0.0
         with:
           name: npm-${{ matrix.target }}
           path: build/npm/*.tgz
@@ -154,21 +163,19 @@ jobs:
           npm --prefix apps/mcp run build
       - name: Package MCP with native CLI
         shell: bash
+        env:
+          NATIVE_ARCHIVE: ${{ steps.cli-pack.outputs.native_archive }}
         run: |
+          native_archive="build/npm/${NATIVE_ARCHIVE:?Missing native CLI archive name}"
           native_dir=$(mktemp -d)
           trap 'rm -rf "$native_dir"' EXIT
-          native_archives=(build/npm/chunkdash-crossdesk-cli-*-*.tgz)
-          if [[ ${#native_archives[@]} -ne 1 || ! -f "${native_archives[0]}" ]]; then
-            echo 'Expected exactly one native platform package' >&2
-            exit 1
-          fi
-          tar -xzf "${native_archives[0]}" -C "$native_dir"
+          tar -xzf "$native_archive" -C "$native_dir"
           native_package_dir="$native_dir/package"
           if [[ "$RUNNER_OS" == Windows ]]; then
             native_package_dir=$(cygpath -m "$native_package_dir")
           fi
           npm --prefix apps/mcp run pack:npm -- --native-package-dir "$native_package_dir"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6.0.0
         with:
           name: crossdesk-mcp-${{ matrix.target }}
           path: build/npm-mcp/*.tgz

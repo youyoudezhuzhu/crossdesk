@@ -13,14 +13,15 @@
 #include <algorithm>
 #include <vector>
 
+#include "../screen_capturer/dxgi_cursor_state.h"
 #include "../windows_thread_dpi.h"
 #include "privacy_backend.h"
 #include "privacy_band_guard.h"
 #include "privacy_capture_exclusion.h"
 #include "privacy_cursor_guard.h"
+#include "privacy_display_off.h"
 #include "privacy_input_guard.h"
 #include "privacy_topology.h"
-#include "privacy_window_visibility.h"
 #include "rd_log.h"
 
 namespace crossdesk {
@@ -43,6 +44,9 @@ bool DesktopName(HDESK desktop, wchar_t (&name)[256]) {
   return desktop && GetUserObjectInformationW(desktop, UOI_NAME, name,
                                               sizeof(name), &needed);
 }
+
+enum class PrivacyDesktopUse { cover, start_isolation, keep_isolation };
+bool CheckPrivacyDesktop(PrivacyDesktopUse use, bool* locked = nullptr);
 
 struct MonitorEnumeration {
   std::vector<RECT> rects;
@@ -75,7 +79,8 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
     if (wake_event_) CloseHandle(wake_event_);
   }
 
-  PrivacyCapabilities Query() override {
+  PrivacyCapabilities Query() override { return QueryForMode(false); }
+  PrivacyCapabilities QueryForMode(bool display_off) override {
     if (!wake_event_) return {false, false, wake_error_};
     using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
     const auto rtl = reinterpret_cast<RtlGetVersionFn>(
@@ -93,10 +98,12 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
     if (GetSystemMetrics(SM_REMOTESESSION)) {
       return {false, false, "Privacy screen requires a local console session"};
     }
-    if (!IsWindowsPrivacyDesktopAvailable()) {
+    bool locked = false;
+    if (!IsWindowsPrivacyDesktopAvailable(display_off, &locked)) {
       return {false, false,
               "Privacy screen requires the unlocked Default desktop"};
     }
+    if (display_off) return {true, true, "Virtual display privacy available", locked};
     QUERY_USER_NOTIFICATION_STATE shell_state{};
     if (FAILED(SHQueryUserNotificationState(&shell_state)) ||
         shell_state == QUNS_RUNNING_D3D_FULL_SCREEN) {
@@ -113,7 +120,7 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
 
   bool Enable(bool block_input, const PrivacyScreenText& text,
               std::string& error) override {
-    const auto caps = Query();
+    const auto caps = QueryForMode(text.display_off);
     if (!caps.overlay) {
       error = caps.reason;
       return false;
@@ -129,25 +136,16 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
       return false;
     }
     hotkey_ = true;
-    if (!cursor_guard_.Start(error)) return false;
+    if (!text.display_off) {
+      WaitForHostCursor();
+      if (!cursor_guard_.Start(error)) return false;
+    }
     block_input_ = block_input;
     if (block_input && !input_guard_.Start(sink_, kEmergency, error))
       return false;
+    if (text.display_off) return display_off_.Start(error);
     if (!band_guard_.Start(text, error)) return false;
-    if (!ReconcileMonitors(error)) return false;
-    layout_changed_ = false;
-    event_owner_ = this;
-    for (DWORD event : {EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER,
-                        EVENT_OBJECT_LOCATIONCHANGE}) {
-      auto hook = SetWinEventHook(event, event, nullptr, WindowEvent, 0, 0,
-                                  WINEVENT_OUTOFCONTEXT);
-      if (!hook) {
-        error = Error("Watch privacy window coverage changes");
-        return false;
-      }
-      window_events_.push_back(hook);
-    }
-    return true;
+    return ReconcileMonitors(error);
   }
 
   void UpdateText(const PrivacyScreenText& text) override {
@@ -155,16 +153,7 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
     band_guard_.UpdateCoverStyle(text);
   }
   void Recover() override {
-    for (auto& hook : window_events_) {
-      if (UnhookWinEvent(hook))
-        hook = nullptr;
-      else
-        Error("Unhook privacy window events");
-    }
-    window_events_.erase(
-        std::remove(window_events_.begin(), window_events_.end(), nullptr),
-        window_events_.end());
-    if (window_events_.empty()) event_owner_ = nullptr;
+    display_off_.Stop();
     std::string band_error;
     band_guard_.Stop(band_error);
     if (band_guard_.stopped()) windows_.clear();
@@ -189,21 +178,20 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
     }
     last_check_ = 0;
     last_health_ = {};
-    last_obstruction_ = nullptr;
-    last_obstruction_log_ = 0;
     layout_changed_ = false;
     topology_pending_ = false;
     topology_pending_since_ = 0;
-    coverage_dirty_ = false;
     emergency_ = false;
     health_error_.clear();
     std::string cursor_error;
     cursor_guard_.Stop(cursor_error);
   }
 
+  bool RecoveryPending() const override { return display_off_.active(); }
+
   bool IsRecovered() const override {
-    return band_guard_.stopped() && windows_.empty() &&
-           window_events_.empty() && input_guard_.stopped() && !hotkey_ &&
+    return !display_off_.active() && band_guard_.stopped() && windows_.empty() &&
+           input_guard_.stopped() && !hotkey_ &&
            cursor_guard_.stopped();
   }
 
@@ -220,14 +208,9 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
   }
 
   PrivacyHealth Poll() override {
-    MSG message{};
-    // Keep cleanup and health checks moving even when window events keep arriving.
-    for (int i = 0; i < 64 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
-      if (message.message == WM_QUIT)
-        health_error_ =
-            "Privacy message thread is exiting";
-      TranslateMessage(&message);
-      DispatchMessageW(&message);
+    // Keep cleanup and health checks moving even under sustained input.
+    for (int i = 0; i < 64; ++i) {
+      if (!PumpMessage()) break;
     }
     if (emergency_) {
       emergency_ = false;
@@ -237,26 +220,55 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
       std::string error;
       if (!input_guard_.Healthy(error)) return {error, false};
     }
+    if (display_off_.active()) {
+      if (!health_error_.empty()) return {health_error_, false};
+      const auto health = display_off_.Poll();
+      if (!health.failure.empty()) return health;
+      const auto now = GetTickCount64();
+      if (!last_check_ || now - last_check_ >= 100) {
+        last_check_ = now;
+        const auto use = health.ready ? PrivacyDesktopUse::keep_isolation
+                                      : PrivacyDesktopUse::start_isolation;
+        if (!CheckPrivacyDesktop(use))
+          return {"The local Windows desktop is no longer available", false};
+      }
+      return health;
+    }
     if (band_guard_.stopped()) return {health_error_, false};
     // Input messages wake the thread immediately; expensive health queries
     // must retain their own cadence instead of running once per input event.
-    // Window events only dirty the coverage check, which is cheap enough to
-    // run between the throttled full health passes.
     if (!layout_changed_ && GetTickCount64() - last_check_ < 100) {
-      if (coverage_dirty_ && last_health_.failure.empty() &&
-          !topology_pending_) {
-        coverage_dirty_ = false;
-        last_health_ = CheckCoverage();
-      }
       return last_health_;
     }
-    coverage_dirty_ = false;
     last_check_ = GetTickCount64();
     last_health_ = CheckHealth();
     return last_health_;
   }
 
  private:
+  bool PumpMessage() {
+    MSG message{};
+    if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) return false;
+    if (message.message == WM_QUIT) {
+      health_error_ = "Privacy message thread is exiting";
+      return false;
+    }
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+    return true;
+  }
+
+  void WaitForHostCursor() {
+    // Only the privacy thread can wait while the GUI exchanges cursor
+    // ownership with the persistent host on subsequent ticks.
+    const auto& cursor = SharedDxgiCursorState();
+    const auto deadline = GetTickCount64() + 1000;
+    while (!emergency_ && health_error_.empty() && GetTickCount64() < deadline &&
+           cursor.ExternalControllerAvailable() && !cursor.ExternalCursorHidden()) {
+      if (!PumpMessage()) Sleep(10);
+    }
+  }
+
   // The broker reconciles hotplug asynchronously; while it does, coverage
   // cannot be verified. Preserve intent for a bounded time only: a broker that
   // never settles must not keep privacy "on" without any verification.
@@ -284,6 +296,7 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
           false};
     }
     std::string cursor_error;
+    if (cursor_guard_.delegated()) WaitForHostCursor();
     if (!cursor_guard_.Healthy(cursor_error)) return {cursor_error, false};
     QUERY_USER_NOTIFICATION_STATE shell_state{};
     if (FAILED(SHQueryUserNotificationState(&shell_state)) ||
@@ -312,6 +325,7 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
   }
 
   PrivacyHealth CheckCoverage() {
+    // Other windows may appear above an intact cover while privacy is active.
     const auto get_band = reinterpret_cast<GetPrivacyWindowBand>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
     if (!get_band) return {"High-band window API became unavailable", false};
@@ -337,57 +351,6 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
         return {
             "Privacy window visibility, geometry or capture affinity was lost",
             false};
-      }
-    }
-    for (const auto& w : windows_) {
-      // Detect windows in special bands above the cover. A high-band window
-      // still cannot cover another desktop or guarantee exclusive fullscreen.
-      for (HWND above = GetWindow(w.cover, GW_HWNDPREV); above;
-           above = GetWindow(above, GW_HWNDPREV)) {
-        if (!IsWindowVisible(above) || IsIconic(above)) continue;
-        DWORD above_band = 0;
-        if (!get_band(above, &above_band))
-          return {"Could not inspect a window above the high-band cover",
-                  false};
-        // HWND list order alone does not express compositor band order.
-        // Only skip the two known ordinary desktop bands, never unknown bands.
-        if (above_band == 0 || above_band == 1) continue;
-        if (std::any_of(windows_.begin(), windows_.end(),
-                        [above](const auto& own) {
-                          return above == own.cover;
-                        }))
-          continue;
-        RECT bounds{}, intersection{};
-        DWORD hidden = 0;
-        if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &hidden,
-                                            sizeof(hidden))) &&
-            hidden)
-          continue;
-        if (GetWindowRect(above, &bounds) &&
-            IntersectRect(&intersection, &bounds, &w.rect)) {
-          if (IsNonObstructingPrivacyWindow(above, bounds)) continue;
-          char window_class[128]{};
-          DWORD process_id = 0;
-          GetClassNameA(above, window_class, sizeof(window_class));
-          GetWindowThreadProcessId(above, &process_id);
-          const auto now = GetTickCount64();
-          if (above != last_obstruction_ ||
-              now - last_obstruction_log_ >= 1000) {
-            LOG_WARN(
-                "Potential privacy cover overlap: class={}, process={}, "
-                "band={}, bounds=({}, {})-({}, {}), exstyle=0x{:x}",
-                window_class, process_id, above_band, bounds.left, bounds.top,
-                bounds.right, bounds.bottom,
-                GetWindowLongPtrW(above, GWL_EXSTYLE));
-            last_obstruction_ = above;
-            last_obstruction_log_ = now;
-          }
-          // HWND order cannot prove compositor order, but this window may
-          // display content. Report failure so optional privacy is released.
-          return {
-              "A visible window may overlap privacy coverage",
-              false};
-        }
       }
     }
     return {health_error_, false};
@@ -499,31 +462,13 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
     return DefWindowProcW(hwnd, msg, wp, lp);
   }
 
-  static void CALLBACK WindowEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object,
-                                   LONG child, DWORD, DWORD) {
-    auto self = event_owner_;
-    if (!self || !hwnd || object != OBJID_WINDOW || child != CHILDID_SELF ||
-        hwnd == self->sink_ || GetAncestor(hwnd, GA_ROOT) != hwnd)
-      return;
-    for (const auto& w : self->windows_)
-      if (hwnd == w.cover) return;
-    // OUTOFCONTEXT delivers on this window thread. Only mark work here;
-    // monitor/session queries and Z-order changes remain in the control loop.
-    const auto get_band = reinterpret_cast<GetPrivacyWindowBand>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
-    DWORD band = 0;
-    if (get_band && get_band(hwnd, &band) && (band == 0 || band == 1)) return;
-    self->coverage_dirty_ = true;
-  }
-
-  inline static thread_local WindowsPrivacyBackend* event_owner_ = nullptr;
-  std::vector<HWINEVENTHOOK> window_events_;
   std::vector<Window> windows_;
   HWND sink_ = nullptr;
   HANDLE wake_event_ = nullptr;
   std::string wake_error_;
   PrivacyInputGuard input_guard_;
   bool block_input_ = false;
+  WindowsPrivacyDisplayOff display_off_;
   PrivacyCursorGuard cursor_guard_;
   PrivacyBandGuard band_guard_;
   std::unique_ptr<ScopedWindowsPhysicalCoordinates> dpi_scope_;
@@ -534,17 +479,12 @@ class WindowsPrivacyBackend final : public PrivacyBackend {
   bool layout_changed_ = false;
   bool topology_pending_ = false;
   uint64_t topology_pending_since_ = 0;
-  bool coverage_dirty_ = false;
   uint64_t last_check_ = 0;
   PrivacyHealth last_health_;
-  HWND last_obstruction_ = nullptr;
-  uint64_t last_obstruction_log_ = 0;
   std::string health_error_;
 };
 
-}  // namespace
-
-bool IsWindowsPrivacyDesktopAvailable() {
+bool CheckPrivacyDesktop(PrivacyDesktopUse use, bool* locked) {
   // LockApp can display the lock screen while OpenInputDesktop still reports
   // Default. Desktop-name checks alone are NOT a session-unlocked check.
   DWORD session = 0;
@@ -557,21 +497,35 @@ bool IsWindowsPrivacyDesktopAvailable() {
                                    WTSSessionInfoEx, &buffer, &bytes))
     return false;
   const auto info = reinterpret_cast<WTSINFOEXW*>(buffer);
-  const bool unlocked =
-      bytes >= sizeof(WTSINFOEXW) && info->Level == 1 &&
-      info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK;
+  const bool active = info && bytes >= sizeof(WTSINFOEXW) && info->Level == 1 &&
+                      info->Data.WTSInfoExLevel1.SessionState == WTSActive;
+  const auto flags = active ? info->Data.WTSInfoExLevel1.SessionFlags : WTS_SESSIONSTATE_UNKNOWN;
   WTSFreeMemory(buffer);
-  if (!unlocked) return false;
+  if (locked) *locked = flags == WTS_SESSIONSTATE_LOCK;
+  if (flags == WTS_SESSIONSTATE_LOCK) return use != PrivacyDesktopUse::cover;
+  if (flags != WTS_SESSIONSTATE_UNLOCK) return false;
+
+  // UAC can switch an unlocked console to Winlogon or deny access to it.
+  // Only keep an already verified output isolated. The guard continues to
+  // check the single virtual target, and hooks stay on Default.
+  const bool isolated = use == PrivacyDesktopUse::keep_isolation;
   HDESK input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-  if (!input) return false;
+  if (!input) return isolated && GetLastError() == ERROR_ACCESS_DENIED;
   wchar_t input_name[256]{}, thread_name[256]{};
-  const bool ok =
-      DesktopName(input, input_name) &&
-      DesktopName(GetThreadDesktop(GetCurrentThreadId()), thread_name) &&
-      _wcsicmp(input_name, L"Default") == 0 &&
-      _wcsicmp(input_name, thread_name) == 0;
+  const bool named = DesktopName(input, input_name);
   CloseDesktop(input);
-  return ok;
+  if (!named) return false;
+  if (isolated && _wcsicmp(input_name, L"Winlogon") == 0) return true;
+  return _wcsicmp(input_name, L"Default") == 0 &&
+         DesktopName(GetThreadDesktop(GetCurrentThreadId()), thread_name) &&
+         _wcsicmp(input_name, thread_name) == 0;
+}
+
+}  // namespace
+
+bool IsWindowsPrivacyDesktopAvailable(bool display_off, bool* locked) {
+  return CheckPrivacyDesktop(display_off ? PrivacyDesktopUse::start_isolation
+                                         : PrivacyDesktopUse::cover, locked);
 }
 
 std::unique_ptr<PrivacyBackend> CreateWindowsPrivacyBackend() {

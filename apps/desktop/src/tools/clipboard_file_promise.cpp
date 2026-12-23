@@ -1,5 +1,7 @@
 #include "clipboard_file_promise.h"
 
+#include <utility>
+
 namespace crossdesk {
 
 ClipboardFilePromise::Files::~Files() {
@@ -26,10 +28,23 @@ bool ClipboardFilePromise::Request() {
   return valid();
 }
 
+std::shared_ptr<ClipboardFilePromise::Files> ClipboardFilePromise::ReadyFiles() const {
+  std::lock_guard lock(mutex_);
+  return cancelled_ ? nullptr : files_;
+}
+
 std::shared_ptr<ClipboardFilePromise::Files> ClipboardFilePromise::Wait() {
   if (!Request()) return {};
   std::unique_lock lock(mutex_);
   wake_.wait(lock, [this] { return cancelled_ || bool(files_); });
+  return cancelled_ ? nullptr : files_;
+}
+
+std::shared_ptr<ClipboardFilePromise::Files> ClipboardFilePromise::WaitFor(
+    std::chrono::milliseconds timeout) {
+  if (!Request()) return {};
+  std::unique_lock lock(mutex_);
+  wake_.wait_for(lock, timeout, [this] { return cancelled_ || bool(files_); });
   return cancelled_ ? nullptr : files_;
 }
 
@@ -58,6 +73,16 @@ void ClipboardFilePromise::Fail() {
     failed_ = true;
   }
   Cancel();
+}
+
+void ClipboardFilePromise::ReportPasteFailure() {
+  std::lock_guard lock(mutex_);
+  if (!image_ && !cancelled_) paste_failed_ = true;
+}
+
+bool ClipboardFilePromise::TakePasteFailure() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(paste_failed_, false);
 }
 
 bool ClipboardFilePromise::failed() const {

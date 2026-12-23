@@ -151,9 +151,6 @@ class NativePrivacy {
       Fail(error);
       return;
     }
-    // No display ramp is changed until every original ramp has been saved.
-    // Gamma is applied at scanout, after XGetImage/DRM framebuffer capture.
-    // There is deliberately no cover window to contaminate remote frames.
     x_error = 0;
     for (const auto& output : outputs_) {
       if (!Blank(output.crtc, output.saved->size)) {

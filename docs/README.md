@@ -1,10 +1,10 @@
 # CrossDesk 文档导航
 
-[项目首页](../README_ZH.md) · [English user guide](USER_GUIDE_EN.md)
+[项目首页](README_ZH.md) · [English user guide](USER_GUIDE_EN.md)
 
 ## 第一次使用
 
-1. [下载并选择客户端](../README_ZH.md#download)。
+1. [下载并选择客户端](README_ZH.md#download)。
 2. [安装与授予系统权限](USER_GUIDE.md#installation)。
 3. [通过设备 ID 连接](USER_GUIDE.md#quick-start)，或在局域网中 [IP 直连](USER_GUIDE.md#lan-direct)。
 4. 连接不成功时查看 [常见问题](FAQ.md)。
@@ -22,6 +22,7 @@
 | 用手机或平板控制电脑 | [iPhone / iPad](../apps/ios/README.md) · [Android](../apps/android/README.md) · [鸿蒙](../apps/harmony/MOBILE_PARITY.md) |
 | 在手机上切换鼠标、原生多点触控或游戏模式 | [触控方式与被控端要求](USER_GUIDE.md#mobile-input) |
 | 用终端连接 | [CLI 使用指南](../apps/cli/README.md) |
+| 通过命令管理被控端 | [被控端命令行与平台限制](COMMAND_LINE.md) |
 | 让 Agent 操作电脑并监看 | [MCP 安装与使用](../apps/mcp/README.md) |
 | Windows 登录前访问 | [无人值守](USER_GUIDE.md#windows-service) |
 | Linux 无显示器运行 | [无头运行](HEADLESS.md) |

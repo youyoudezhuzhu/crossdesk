@@ -1,6 +1,6 @@
 # 连接方式、可信设备与身份迁移
 
-[返回首页](../README_ZH.md) · [使用指南](USER_GUIDE.md) · [连接故障排查](FAQ.md) · [连接架构与协议](connection-architecture.md)
+[返回首页](README_ZH.md) · [使用指南](USER_GUIDE.md) · [连接故障排查](FAQ.md) · [连接架构与协议](connection-architecture.md)
 
 本文帮助你选择连接方式、管理允许访问的设备，以及在重装或迁移前保留连接身份。
 
@@ -68,7 +68,7 @@ IP 直连要求加密传输。原生 ID 连接为兼容旧客户端，可能使�
 
 ### 桌面端
 
-普通桌面模式下，迁移原身份需要一起保留 **ID / 密码缓存与 `identity.json`**。还要保留允许控制本机的名单时，同时备份配置目录中的 `trusted-devices/devices.json`。
+普通桌面模式下，迁移原身份需要一起保留 **ID / 密码缓存、自建身份表 `server_identities.json` 与 `identity.json`**。还要保留允许控制本机的名单时，同时备份配置目录中的 `trusted-devices/devices.json`。
 
 默认资料位置如下。迁移时保留缓存和配置两个目录，可以避免遗漏身份、名单和设置。
 

@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 enum RemoteHostPlatform: String, Codable {
-    case unknown, windows, macos, linux, ios
+    case unknown, windows, macos, linux, ios, android, harmonyos
 
     var displayName: String {
         switch self {
@@ -10,18 +10,28 @@ enum RemoteHostPlatform: String, Codable {
         case .macos: return "macOS"
         case .linux: return "Linux"
         case .ios: return "iOS"
+        case .android: return "Android"
+        case .harmonyos: return "HarmonyOS"
         case .unknown: return NSLocalizedString("未知", comment: "")
         }
     }
 }
 
+struct WakeProfile: Codable, Equatable {
+    var mac: String
+    var ip: String
+    var proxy: String?
+}
+
 struct RecentConnection: Codable, Identifiable, Equatable {
+    var wake: WakeProfile?
     let remoteID: String
     var hostName: String
     var alias: String
     var groups: [String]
     var lastConnectedAt: Date
     var remembersPassword: Bool
+    var savedPasswordRejected = false
     var thumbnailFileName: String?
     var credentialRef: String?
     var fingerprint: String?
@@ -51,7 +61,7 @@ struct RecentConnection: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case hostName = "displayName"
-        case credentialRef, fingerprint
+        case credentialRef, fingerprint, savedPasswordRejected, wake
         case remoteID, alias, groups, lastConnectedAt, remembersPassword, thumbnailFileName, platform, usesLegacyPassword
     }
 
@@ -63,7 +73,9 @@ struct RecentConnection: Codable, Identifiable, Equatable {
         groups = try values.decodeIfPresent([String].self, forKey: .groups) ?? []
         lastConnectedAt = try values.decode(Date.self, forKey: .lastConnectedAt)
         remembersPassword = try values.decode(Bool.self, forKey: .remembersPassword)
+        savedPasswordRejected = try values.decodeIfPresent(Bool.self, forKey: .savedPasswordRejected) ?? false
         thumbnailFileName = try values.decodeIfPresent(String.self, forKey: .thumbnailFileName)
+        wake = try? values.decode(WakeProfile.self, forKey: .wake)
         credentialRef = try? values.decode(String.self, forKey: .credentialRef)
         fingerprint = try? values.decode(String.self, forKey: .fingerprint)
         usesLegacyPassword = try values.decodeIfPresent(Bool.self, forKey: .usesLegacyPassword)
@@ -115,6 +127,8 @@ struct ConnectionHistory: Equatable {
     }
 
     func account(for id: String) -> String { key + "/" + id }
+
+    func microphoneKey(for id: String) -> String { "crossdesk.mobile.microphone/" + account(for: id) }
 
     func thumbnailName(for id: String) -> String {
         "v2-" + Self.digest(account(for: id)) + ".jpg"

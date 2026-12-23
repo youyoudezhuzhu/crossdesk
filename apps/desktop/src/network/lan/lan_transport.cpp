@@ -18,6 +18,10 @@
 
 #include <minirtc.h>
 
+#ifdef _WIN32
+#include "platform/windows/service/shared_identity.h"
+#endif
+
 namespace crossdesk::lan {
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -68,6 +72,7 @@ struct NameLookup {
   }
 };
 constexpr const char* kPath = "/crossdesk/lan/v2";
+constexpr const char* kPowerProtocol = "crossdesk.lan.power.v1";
 constexpr const char* kProtocol = "crossdesk.lan.v2";
 void ValidateListener(const std::string& address, unsigned port) {
   if (port > 65535) throw std::runtime_error("Invalid LAN port");
@@ -213,6 +218,7 @@ struct Transport::Channel::State {
   std::mutex budget_mutex;
   size_t sent_count = 0, sent_bytes = 0, received_count = 0, received_bytes = 0;
   bool authenticated = false, opened = false, terminal = false;
+  std::function<bool()> media_active;
   Clock::time_point created = Clock::now(), last_ping = Clock::now(),
                     ping_sent{}, ping_window = Clock::now();
   unsigned inbound_pings = 0;
@@ -223,6 +229,8 @@ struct Transport::Channel::State {
   std::string candidate_address;
   bool selected = false;
 };
+bool Transport::Channel::Closing() const { return state && state->closing; }
+
 struct Transport::Impl {
   asio::io_context io;
   asio::executor_work_guard<asio::io_context::executor_type> work{
@@ -259,6 +267,35 @@ struct Transport::Impl {
   std::set<uint64_t> retired_listeners;
   std::mutex event_mutex;
   std::vector<Event> events;
+#ifdef _WIN32
+  Clock::time_point last_poll = Clock::now();  // Protected by event_mutex.
+  std::shared_ptr<void> machine_listener_lease;
+
+  void ReleaseStalledListeners(Clock::time_point now) {
+    std::unique_lock lock(event_mutex);
+    if (now - last_poll < std::chrono::seconds(30)) return;
+    // An ordinary disconnect must leave the listening endpoint available.
+    // Only yield it if the owner cannot process new admissions and there
+    // is no live controller. Do not disturb a simultaneous outgoing dial.
+    std::vector<ChannelPtr> stale;
+    for (const auto& [_, channel] : channels) {
+      const auto& state = *channel->state;
+      if (!channel->incoming || state.closing) continue;
+      if (state.authenticated && state.media_active && state.media_active()) return;
+      stale.push_back(channel);
+    }
+    for (const auto& [id, server] : servers) {
+      if (!retired_listeners.insert(id).second) continue;
+      Error error;
+      server->stop_listening(error);
+      events.push_back({Event::ListenerStopped, {}, {}, id});
+    }
+    // A replacement host needs both the socket and the shared profile lease.
+    machine_listener_lease.reset();
+    lock.unlock();
+    for (auto& channel : stale) Abort(channel);
+  }
+#endif
   Impl() {
     Tick();
     thread = std::thread([this] { io.run(); });
@@ -332,6 +369,11 @@ struct Transport::Impl {
         } else
           ++it;
       }
+#ifdef _WIN32
+      // Keep newly stopped servers alive until the cancelled accept has
+      // returned to the I/O loop, even if there were no inbound channels.
+      ReleaseStalledListeners(now);
+#endif
       Tick();
     });
   }
@@ -395,8 +437,10 @@ struct Transport::Impl {
             // it does not authenticate this certificate's device identity.
             const bool valid = X509_STORE_CTX_get_error_depth(store) == 0 &&
                                VerifyLanCertificate(certificate);
-            if (valid && c->state->logical) {
-              c->peer_fingerprint = CertificateFingerprint(certificate);
+            // Mobile controllers also need a stable identity for microphone
+            // preferences when a numeric address is reassigned.
+            if (valid) c->peer_fingerprint = CertificateFingerprint(certificate);
+            if (valid && (c->state->logical || c->power || !expected_key.empty())) {
               if (c->peer_fingerprint.empty()) {
                 c->state->error = "FingerprintMissing";
                 return false;
@@ -419,7 +463,7 @@ struct Transport::Impl {
         Finish(c);
         return;
       }
-      connection->add_subprotocol(kProtocol);
+      connection->add_subprotocol(c->power ? kPowerProtocol : kProtocol);
       Attach(client.get(), connection->get_handle(), c);
       clients[c->id] = client;
       client->connect(connection);
@@ -497,6 +541,7 @@ struct Transport::Impl {
     auto c = std::make_shared<Channel>();
     c->id = next_id++;
     c->state = std::make_shared<Channel::State>();
+    c->power = dial->channel->power;
     c->state->logical = dial->channel;
     c->state->candidate_address = std::move(dial->addresses.front());
     dial->addresses.pop_front();
@@ -716,7 +761,8 @@ struct Transport::Impl {
           c->incoming
               ? connection->get_subprotocol()
               : connection->get_response_header("Sec-WebSocket-Protocol");
-      if (protocol != kProtocol) {
+      if (c->incoming) c->power = protocol == kPowerProtocol;
+      if (protocol != (c->power ? kPowerProtocol : kProtocol)) {
         c->state->error = "IncompatibleProtocol";
         Abort(c);
         return;
@@ -726,6 +772,15 @@ struct Transport::Impl {
         c->state->error = "UnsupportedNetworkPath";
         Abort(c);
         return;
+      }
+      // Bind privileged consent to this TLS connection, including when a
+      // controller connects through a different DNS candidate or a proxy.
+      constexpr char label[] = "EXPORTER-CrossDesk-Windows-Unlock-v1";
+      unsigned char binding[32], encoded[45];
+      if (SSL_export_keying_material(connection->get_socket().native_handle(),
+            binding, sizeof(binding), label, sizeof(label) - 1, nullptr, 0, 0) == 1) {
+        const auto length = EVP_EncodeBlock(encoded, binding, sizeof(binding));
+        c->unlock_channel_binding.assign(reinterpret_cast<char*>(encoded), length);
       }
       c->state->opened = true;
       if (auto parent = c->state->logical) {
@@ -737,6 +792,7 @@ struct Transport::Impl {
         parent->local_address = c->local_address;
         parent->remote_address = c->remote_address;
         parent->peer_fingerprint = c->peer_fingerprint;
+        parent->unlock_channel_binding = c->unlock_channel_binding;
         parent->state->opened = true;
         parent->state->send = c->state->send;
         parent->state->close = c->state->close;
@@ -821,6 +877,18 @@ struct Transport::Impl {
 };
 Transport::Transport() : impl_(std::make_unique<Impl>()) {}
 Transport::~Transport() { Shutdown(); }
+#ifdef _WIN32
+bool Transport::ClaimMachineListeners() {
+  std::lock_guard lock(impl_->event_mutex);
+  if (!impl_->machine_listener_lease)
+    impl_->machine_listener_lease = SharedHostIdentity::ClaimLanListeners();
+  return !!impl_->machine_listener_lease;
+}
+void Transport::ReleaseMachineListeners() {
+  std::lock_guard lock(impl_->event_mutex);
+  impl_->machine_listener_lease.reset();
+}
+#endif
 Transport::Listener Transport::Listen(const Identity& identity,
                                       const std::string& address,
                                       unsigned port) {
@@ -867,8 +935,8 @@ Transport::Listener Transport::Listen(const Identity& identity,
              c->get_request_header("Content-Length") != "0"))
           return false;
         const auto& protocols = c->get_requested_subprotocols();
-        if (protocols.size() != 1 || protocols[0] != kProtocol) return false;
-        c->select_subprotocol(kProtocol);
+        if (protocols.size() != 1 || (protocols[0] != kProtocol && protocols[0] != kPowerProtocol)) return false;
+        c->select_subprotocol(protocols[0]);
         return true;
       });
       auto bound_acceptor = std::make_shared<Server::acceptor_ptr>();
@@ -921,8 +989,10 @@ void Transport::StopAccept(uint64_t listener) {
   });
 }
 Transport::ChannelPtr Transport::Connect(const DialEndpoint& target,
-                                         const std::string& expected_key) {
+                                         const std::string& expected_key, bool power) {
+  if (power && !ValidFingerprint(expected_key)) throw std::invalid_argument("FingerprintMissing");
   auto c = std::make_shared<Channel>();
+  c->power = power;
   c->id = impl_->next_id++;
   c->state = std::make_shared<Channel::State>();
   asio::post(impl_->io, [this, c, target, expected_key] {
@@ -935,7 +1005,7 @@ Transport::ChannelPtr Transport::Connect(const DialEndpoint& target,
     if (target.kind == DialEndpoint::DnsName)
       impl_->Resolve(c, target, expected_key);
     else
-      impl_->OpenClient(c, target.host, target.port, {});
+      impl_->OpenClient(c, target.host, target.port, expected_key);
   });
   return c;
 }
@@ -959,10 +1029,11 @@ bool Transport::Send(const ChannelPtr& c, std::string message,
   });
   return true;
 }
-void Transport::Authenticated(const ChannelPtr& c) {
-  asio::post(impl_->io, [this, c] {
+void Transport::Authenticated(const ChannelPtr& c, std::function<bool()> media_active) {
+  asio::post(impl_->io, [this, c, active = std::move(media_active)]() mutable {
     if (c->incoming && !c->state->terminal && !c->state->authenticated) {
       c->state->authenticated = true;
+      c->state->media_active = std::move(active);
       --impl_->preauth;
     }
   });
@@ -979,6 +1050,9 @@ void Transport::Close(const ChannelPtr& c) {
 }
 std::vector<Transport::Event> Transport::Poll() {
   std::lock_guard lock(impl_->event_mutex);
+#ifdef _WIN32
+  impl_->last_poll = Clock::now();
+#endif
   std::vector<Event> result;
   result.swap(impl_->events);
   return result;

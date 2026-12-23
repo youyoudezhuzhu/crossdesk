@@ -9,6 +9,7 @@
 
 #include <openssl/x509.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -51,6 +52,10 @@ std::vector<Interface> LocalIpInterfaces(bool physical_only = false);
 std::vector<Interface> LocalMulticastInterfaces();
 std::string RandomHex(size_t bytes);
 bool ValidPassword(const std::string& password);
+// The desktop can share its authenticated UTC bounds. LAN never initiates
+// network time requests. With no provider, use the local system clock.
+using CertificateClock = bool (*)(int64_t* earliest, int64_t* latest);
+void SetCertificateClock(CertificateClock clock);
 bool VerifyLanCertificate(X509* cert);
 
 // Files are separate from cloud settings and thumbnail credentials. A corrupt
@@ -58,7 +63,9 @@ bool VerifyLanCertificate(X509* cert);
 class Identity {
  public:
   explicit Identity(std::filesystem::path directory);
+  static bool ReadListenAll(const std::filesystem::path& directory);
   void Load();
+  const std::filesystem::path& directory() const { return directory_; }
   static std::pair<std::string, nlohmann::json> GeneratePassword();
   void SetPassword(const std::string& password, const nlohmann::json& verifier);
   std::string ReadPassword() const;
@@ -75,6 +82,7 @@ class Identity {
   void SaveListenerMode(bool listen_all,
                         const std::map<std::string, unsigned>& ports);
   void SelectAddress(const std::string& address);
+  const std::string& fingerprint() const { return fingerprint_; }
   const std::string& id() const { return id_; }
   std::filesystem::path certificate() const {
     return directory_ / "certificate.pem";
@@ -88,7 +96,7 @@ class Identity {
  private:
   void Save(const nlohmann::json& state);
   std::filesystem::path directory_;
-  std::string id_;
+  std::string id_, fingerprint_;
   nlohmann::json state_;
 };
 }  // namespace crossdesk::lan

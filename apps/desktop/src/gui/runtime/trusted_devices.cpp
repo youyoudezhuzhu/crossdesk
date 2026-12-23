@@ -7,6 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#include <system_error>
+#endif
 
 #include "private_file.h"
 #include "runtime/device_identity_store.h"
@@ -41,6 +45,16 @@ std::vector<uint8_t> Unhex(const std::string& text, size_t bytes) {
 bool Label(const std::string& value) {
   return value.size() <= 128 && std::none_of(value.begin(), value.end(),
       [](unsigned char c) { return c < 32 || c == 127; });
+}
+std::map<std::string, TrustedDevices::Device> CheckedDevices(
+    const std::vector<TrustedDevices::Device>& devices) {
+  Require(devices.size() <= kMaxTrustedDevices);
+  std::map<std::string, TrustedDevices::Device> result;
+  for (const auto& device : devices) {
+    Require(IsHex(device.public_key, 32) && Label(device.name) && Label(device.device_id));
+    Require(result.emplace(device.public_key, device).second);
+  }
+  return result;
 }
 std::string Transcript(const std::string& nonce, const TrustedDevices::Device& device) {
   // Canonical encoding and a domain tag prevent ambiguous or cross-protocol use.
@@ -144,6 +158,23 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
   }
 }
 
+TrustedDevices::TrustedDevices(std::string public_key, const std::vector<Device>& devices,
+                               LoginSigner signer)
+    : public_key_(std::move(public_key)), login_signer_(std::move(signer)),
+      devices_(CheckedDevices(devices)) {
+  Require(IsHex(public_key_, 32) && login_signer_);
+}
+
+std::string TrustedDevices::SignLogin(const std::string& device_id, const std::string& nonce) const {
+  if (!IsHex(nonce, 32)) return {};
+  const auto transcript = nlohmann::json::array(
+      {"crossdesk.device-login.v1", device_id, public_key_, nonce}).dump();
+  if (!login_signer_) return Sign(transcript);
+  const auto signature = login_signer_(device_id, nonce);
+  if (!VerifySignature(public_key_, transcript, signature)) return {};
+  return signature;
+}
+
 std::string TrustedDevices::Fingerprint(const std::string& public_key) {
   const auto bytes = Unhex(public_key, 32);
   std::array<uint8_t, SHA256_DIGEST_LENGTH> hash{};
@@ -192,6 +223,7 @@ nlohmann::json TrustedDevices::Prove(const std::string& nonce,
 }
 
 std::string TrustedDevices::Sign(std::string_view text) const {
+  Require(key_ != nullptr);
   Context context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
   std::array<uint8_t, 64> signature{};
   size_t size = signature.size();
@@ -199,6 +231,29 @@ std::string TrustedDevices::Sign(std::string_view text) const {
           EVP_DigestSign(context.get(), signature.data(), &size,
                          reinterpret_cast<const uint8_t*>(text.data()), text.size()) == 1 && size == 64);
   return Hex(signature.data(), signature.size());
+}
+
+namespace {
+TrustedDevices::ProofFailure CheckSignature(const std::string& public_key,
+    std::string_view transcript, const std::string& signature) {
+  using Failure = TrustedDevices::ProofFailure;
+  if (!IsHex(public_key, 32) || !IsHex(signature, 64)) return Failure::Malformed;
+  const auto raw = Unhex(public_key, 32), sig = Unhex(signature, 64);
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+      EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, raw.data(), raw.size()), EVP_PKEY_free);
+  Context context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+  if (!key || !context || EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) != 1)
+    return Failure::CryptoUnavailable;
+  const int result = EVP_DigestVerify(context.get(), sig.data(), sig.size(),
+      reinterpret_cast<const uint8_t*>(transcript.data()), transcript.size());
+  if (result == 1) return Failure::None;
+  return result == 0 ? Failure::InvalidSignature : Failure::CryptoUnavailable;
+}
+}  // namespace
+
+bool TrustedDevices::VerifySignature(const std::string& public_key,
+                                     std::string_view transcript, const std::string& signature) {
+  return CheckSignature(public_key, transcript, signature) == ProofFailure::None;
 }
 
 std::optional<TrustedDevices::Device> TrustedDevices::Verify(
@@ -214,20 +269,9 @@ std::optional<TrustedDevices::Device> TrustedDevices::Verify(
     if (proof.at("nonce") != nonce) return reject(ProofFailure::NonceMismatch);
     Device device{proof.at("public_key"), proof.at("name"), proof.at("device_id")};
     if (!Label(device.name) || !Label(device.device_id)) return reject(ProofFailure::Malformed);
-    const auto public_key = Unhex(device.public_key, 32);
-    const auto signature = Unhex(proof.at("signature"), 64);
-    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
-        EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, public_key.data(), public_key.size()),
-        EVP_PKEY_free);
-    Context context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-    const auto text = Transcript(nonce, device);
-    if (!key || !context ||
-        EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) != 1)
-      return reject(ProofFailure::CryptoUnavailable);
-    const int verified = EVP_DigestVerify(context.get(), signature.data(), signature.size(),
-        reinterpret_cast<const uint8_t*>(text.data()), text.size());
-    if (verified == 1) return device;
-    return reject(verified == 0 ? ProofFailure::InvalidSignature : ProofFailure::CryptoUnavailable);
+    const auto result = CheckSignature(device.public_key, Transcript(nonce, device), proof.at("signature"));
+    if (result != ProofFailure::None) return reject(result);
+    return device;
   } catch (const std::exception&) {
     return reject(ProofFailure::Malformed);
   }
@@ -256,12 +300,30 @@ std::vector<TrustedDevices::Device> TrustedDevices::List() const {
   return result;
 }
 void TrustedDevices::Save(const std::map<std::string, Device>& devices) const {
+  Require(!path_.empty());
   nlohmann::json saved{{"version", 2}, {"devices", nlohmann::json::array()}};
   for (const auto& [key, device] : devices)
     saved["devices"].push_back({{"public_key", key}, {"name", device.name}, {"device_id", device.device_id}});
   const auto text = saved.dump(2);
   Require(text.size() <= 64 * 1024);
+#ifdef _WIN32
+  // A short-lived reader can prevent atomic replacement. Retry only file
+  // conflicts, keeping both the original file and its access checks intact.
+  for (unsigned attempt = 0; ; ++attempt) {
+    try {
+      private_file::Write(path_, text);
+      return;
+    } catch (const std::system_error& failure) {
+      const auto code = failure.code();
+      if (attempt == 3 || code.category() != std::system_category() ||
+          (code.value() != ERROR_SHARING_VIOLATION && code.value() != ERROR_LOCK_VIOLATION))
+        throw;
+      Sleep(10u << attempt);
+    }
+  }
+#else
   private_file::Write(path_, text);
+#endif
 }
 void TrustedDevices::Add(const Device& device) {
   Require(IsHex(device.public_key, 32) && Label(device.name) && Label(device.device_id));
@@ -283,12 +345,7 @@ void TrustedDevices::Remove(const std::string& public_key) {
   devices_.swap(next);
 }
 void TrustedDevices::Replace(const std::vector<Device>& devices) {
-  Require(devices.size() <= kMaxTrustedDevices);
-  std::map<std::string, Device> next;
-  for (const auto& device : devices) {
-    Require(IsHex(device.public_key, 32) && Label(device.name) && Label(device.device_id));
-    Require(next.emplace(device.public_key, device).second);
-  }
+  auto next = CheckedDevices(devices);
   std::lock_guard lock(mutex_);
   if (next == devices_) return;
   Save(next);

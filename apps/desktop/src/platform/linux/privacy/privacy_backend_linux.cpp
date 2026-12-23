@@ -53,11 +53,16 @@ class LinuxPrivacyBackend final : public PrivacyBackend {
     if (!Send(LinuxPrivacyCommand::query)) return {false, false, failure_};
     // The first query also serves automatic privacy on the first connection.
     // Bound process startup so an unavailable helper cannot stall the GUI.
-    if (!discovered_) {
-      pollfd fd{socket_, POLLIN, 0};
-      poll(&fd, 1, 1000);
-    }
     ReadReplies();
+    const auto deadline = Clock::now() + std::chrono::seconds(1);
+    while (socket_ >= 0 && !discovered_) {
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+          deadline - Clock::now()).count();
+      pollfd fd{socket_, POLLIN, 0};
+      if (remaining <= 0 || poll(&fd, 1, static_cast<int>(remaining)) <= 0)
+        return {false, false, "Checking Linux privacy support"};
+      ReadReplies();
+    }
     return {reply_.supported, reply_.input_supported,
             reply_.capability_reason[0] ? reply_.capability_reason
                                         : "Checking Linux privacy support"};
@@ -69,8 +74,9 @@ class LinuxPrivacyBackend final : public PrivacyBackend {
     emergency_ = false;
     UpdateText(text);
     if (!failure_.empty()) { error = failure_; return false; }
-    if (!Send(block_input ? LinuxPrivacyCommand::enable_blocking
-                          : LinuxPrivacyCommand::enable)) {
+    const auto command = block_input ? LinuxPrivacyCommand::enable_blocking
+                                     : LinuxPrivacyCommand::enable;
+    if (!Send(command)) {
       error = failure_;
       return false;
     }

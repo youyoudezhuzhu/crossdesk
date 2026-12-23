@@ -79,6 +79,7 @@ int ScreenCapturerLinux::Init(const int fps, cb_desktop_data cb) {
     }
   };
 
+  if (require_x11_) return InitX11();
   const char* force_backend = getenv("CROSSDESK_SCREEN_BACKEND");
   if (force_backend && force_backend[0] != '\0') {
     if (strcmp(force_backend, "drm") == 0) {
@@ -174,6 +175,24 @@ int ScreenCapturerLinux::Destroy() {
   return 0;
 }
 
+const char* ScreenCapturerLinux::CaptureMethod() const {
+  switch (backend_) {
+    case BackendType::kX11: return "X11";
+    case BackendType::kDrm: return "DRM";
+    case BackendType::kWayland: return "Wayland (PipeWire)";
+    default: return "";
+  }
+}
+
+bool ScreenCapturerLinux::WaylandWorkerExited() const {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  return UsesWaylandPortal() &&
+         static_cast<ScreenCapturerWayland*>(impl_.get())->WorkerExited();
+#else
+  return false;
+#endif
+}
+
 int ScreenCapturerLinux::Start(bool show_cursor) {
   if (!impl_) {
     LOG_ERROR("Linux screen capturer backend is not initialized");
@@ -208,6 +227,7 @@ int ScreenCapturerLinux::Start(bool show_cursor) {
 
   LOG_WARN("Linux screen capturer backend {} start failed: {}", backend_name,
            ret);
+  if (require_x11_) return ret;
 
   if (backend_ == BackendType::kX11 && kDrmBuildEnabled &&
       TryFallbackToDrm(show_cursor)) {
@@ -283,7 +303,13 @@ void ScreenCapturerLinux::SetCaptureFrameRate(int fps) {
   if (impl_) impl_->SetCaptureFrameRate(fps);
 }
 
-void ScreenCapturerLinux::SetX11VideoWanted(bool wanted) {
+void ScreenCapturerLinux::SetVideoWanted(bool wanted) {
+#if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (UsesWaylandPortal()) {
+    static_cast<ScreenCapturerWayland*>(impl_.get())->SetVideoWanted(wanted);
+    return;
+  }
+#endif
   if (backend_ != BackendType::kX11) return;
   // Automatic privacy on connection needs a first real frame before the
   // guard can engage. An idle subscription must not report a capture fault.
@@ -411,7 +437,7 @@ int ScreenCapturerLinux::InitDrm() {
 
 int ScreenCapturerLinux::InitWayland() {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-  auto backend = std::make_unique<ScreenCapturerWayland>();
+  auto backend = std::make_unique<ScreenCapturerWayland>(on_wayland_share_ended_);
   const int ret = backend->Init(fps_, callback_);
   if (ret != 0) {
     backend->Destroy();
@@ -448,7 +474,7 @@ int ScreenCapturerLinux::RefreshCurrentBackend() {
 #endif
     case BackendType::kWayland:
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-      backend = std::make_unique<ScreenCapturerWayland>();
+      backend = std::make_unique<ScreenCapturerWayland>(on_wayland_share_ended_);
       backend_name = "Wayland";
       break;
 #else
@@ -493,8 +519,8 @@ bool ScreenCapturerLinux::TryFallbackToX11(bool show_cursor) {
 
 bool ScreenCapturerLinux::TryFallbackToWayland(bool show_cursor) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-  return StartFallback(std::make_unique<ScreenCapturerWayland>(), BackendType::kWayland,
-                       "Wayland", show_cursor);
+  return StartFallback(std::make_unique<ScreenCapturerWayland>(on_wayland_share_ended_),
+                       BackendType::kWayland, "Wayland", show_cursor);
 #else
   return false;
 #endif

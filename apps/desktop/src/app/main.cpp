@@ -12,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
@@ -19,16 +20,23 @@
 
 #include "platform/windows/autostart_task.h"
 #include "platform/windows/executable_path.h"
+#include "platform/windows/privacy/privacy_display_off.h"
 #include "platform/windows/gui/slint_backend.h"
+#include "platform/windows/gui/runtime/vb_cable_setup.h"
 #include "platform/windows/runtime_daemon.h"
 #include "platform/windows/service/autostart_control.h"
+#include "platform/windows/virtual_display/usbmmidd_virtual_display.h"
 #include "service_host.h"
 #include "service_lifetime.h"
 #include "shutdown_order.h"
 #include "unattended_config.h"
+#include "unattended_power.h"
 #include "shared_identity.h"
 #endif
 
+#if CROSSDESK_HAS_DEVICE_CLI
+#include "gui/cli/device_cli.h"
+#endif
 #include "config_center.h"
 #include "path_manager.h"
 #include "platform/autostart_backend.h"
@@ -41,39 +49,54 @@
 #endif
 
 #ifdef __linux__
+#include <unistd.h>
+
 #include "SimpleIni.h"
 #include "platform/linux/headless/headless_console.h"
 #include "platform/linux/headless/headless_session.h"
 #include "platform/linux/privacy/privacy_guard.h"
 #include "platform/linux/runtime_daemon.h"
+#include "platform/linux/x11_greeter.h"
 #endif
 
 #ifdef __APPLE__
 #include "platform/macos/runtime_daemon.h"
+#include "platform/macos/privacy/privacy_display_off.h"
 #endif
 
 #ifdef _WIN32
 namespace {
 
-void EnsureConsoleForCli() {
-  static bool console_ready = false;
-  if (console_ready) {
-    return;
-  }
+bool IsCliStreamRedirected(DWORD id) {
+  const HANDLE handle = GetStdHandle(id);
+  if (!handle || handle == INVALID_HANDLE_VALUE) return false;
 
-  if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
-    DWORD error = GetLastError();
-    if (error != ERROR_ACCESS_DENIED) {
-      AllocConsole();
-    }
+  const DWORD type = GetFileType(handle);
+  DWORD mode;
+  return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK ||
+         (type == FILE_TYPE_CHAR && !GetConsoleMode(handle, &mode));  // e.g. NUL
+}
+
+void EnsureConsoleForCli() {
+  // Check inherited streams before attaching. Scripts can redirect just one
+  // output and still expect the other to appear in the parent console.
+  const bool out_redirected = IsCliStreamRedirected(STD_OUTPUT_HANDLE);
+  const bool err_redirected = IsCliStreamRedirected(STD_ERROR_HANDLE);
+  if (out_redirected && err_redirected) return;
+
+  const bool in_redirected = IsCliStreamRedirected(STD_INPUT_HANDLE);
+  if (!AttachConsole(ATTACH_PARENT_PROCESS) &&
+      GetLastError() != ERROR_ACCESS_DENIED) {
+    // A headless caller may provide only one stream. Don't open a new window.
+    if (out_redirected || err_redirected || in_redirected) return;
+    if (!AllocConsole()) return;
   }
 
   FILE* stream = nullptr;
-  freopen_s(&stream, "CONOUT$", "w", stdout);
-  freopen_s(&stream, "CONOUT$", "w", stderr);
-  freopen_s(&stream, "CONIN$", "r", stdin);
+  if (!out_redirected) freopen_s(&stream, "CONOUT$", "w", stdout);
+  if (!err_redirected) freopen_s(&stream, "CONOUT$", "w", stderr);
+  if (!in_redirected) freopen_s(&stream, "CONIN$", "r", stdin);
   SetConsoleOutputCP(CP_UTF8);
-  console_ready = true;
 }
 
 void PrintServiceCliUsage() {
@@ -94,7 +117,8 @@ void PrintServiceCliUsage() {
       << "  --unattended-disable Stop the machine host and disable boot "
          "startup\n"
       << "  --unattended-status  Show machine host status and connection "
-         "credentials\n";
+         "credentials\n"
+      << "  --device-help        Show JSON device management commands\n";
 }
 
 std::filesystem::path GetSiblingServiceExecutablePath() {
@@ -112,6 +136,7 @@ bool IsServiceCliCommand(const char* arg) {
          std::strcmp(arg, "--unattended-disable") == 0 ||
          std::strcmp(arg, "--unattended-status") == 0 ||
          std::strcmp(arg, "--purge-unattended-profile") == 0 ||
+         std::strcmp(arg, "--purge-local-data") == 0 ||
          std::strcmp(arg, "--service-uninstall") == 0 ||
          std::strcmp(arg, "--service-start") == 0 ||
          std::strcmp(arg, "--service-stop") == 0 ||
@@ -122,16 +147,17 @@ bool IsServiceCliCommand(const char* arg) {
 }
 
 void TryStartManagedWindowsService() {
-  std::filesystem::path service_path = GetSiblingServiceExecutablePath();
-  if (service_path.empty() || !std::filesystem::exists(service_path)) {
+  const auto service_path = GetSiblingServiceExecutablePath();
+  const auto registration =
+      crossdesk::QueryCrossDeskServiceRegistration(service_path.wstring());
+  if (registration != crossdesk::ServiceRegistrationState::current) {
+    // The optional portable service can be repaired from its existing prompt.
+    // Never start a host belonging to a different copy on ordinary launch.
     return;
   }
 
-  if (!crossdesk::IsCrossDeskServiceInstalled()) {
-    return;
-  }
-
-  if (crossdesk::IsUnattendedEnabled() && !crossdesk::IsSharedIdentityServiceConfigured()) {
+  if (crossdesk::SupportsServiceAutostart() && crossdesk::IsUnattendedEnabled() &&
+      !crossdesk::IsSharedIdentityServiceConfigured()) {
     if (!crossdesk::RepairCrossDeskService(service_path.wstring()))
       crossdesk::get_logger()->warn("Could not prepare the service for shared-identity migration");
     return;
@@ -140,8 +166,6 @@ void TryStartManagedWindowsService() {
 }
 
 int HandleServiceCliCommand(const std::string& command) {
-  EnsureConsoleForCli();
-
   if (command == "--service-help") {
     PrintServiceCliUsage();
     return 0;
@@ -168,7 +192,7 @@ int HandleServiceCliCommand(const std::string& command) {
     return 0;
   }
 
-  if (command == "--service-install" || command == "--service-repair") {
+  if (command == "--service-repair") {
     std::filesystem::path service_path = GetSiblingServiceExecutablePath();
     if (service_path.empty()) {
       std::cerr << "Failed to locate crossdesk_service.exe" << std::endl;
@@ -180,28 +204,9 @@ int HandleServiceCliCommand(const std::string& command) {
       return 1;
     }
 
-    bool success = command == "--service-repair"
-                       ? crossdesk::RepairCrossDeskService(service_path.wstring())
-                       : crossdesk::InstallCrossDeskService(service_path.wstring());
+    const bool success = crossdesk::RepairCrossDeskService(service_path.wstring());
     std::cout << (success ? "install ok" : "install failed") << std::endl;
     return success ? 0 : 1;
-  }
-
-  if (command == "--purge-unattended-profile") {
-    crossdesk::platform::SingleInstanceGuard gui;
-    std::string error;
-    if (gui.TryAcquire(crossdesk::platform::InstanceRole::kClient, error) !=
-            crossdesk::platform::InstanceResult::kAcquired ||
-        crossdesk::SharedHostIdentity::GuiPresent() ||
-        crossdesk::QueryCrossDeskServiceRegistration(GetSiblingServiceExecutablePath().wstring()) !=
-            crossdesk::ServiceRegistrationState::not_installed) {
-      std::cerr << "Close CrossDesk and remove its service before deleting the machine profile.\n";
-      return 1;
-    }
-    const auto result = crossdesk::unattended_detail::RemovePrivateDirectory(
-        crossdesk::UnattendedDataPath());
-    if (result) std::cerr << "Could not delete the machine profile (Win32 " << result << ").\n";
-    return result == ERROR_SUCCESS ? 0 : 1;
   }
 
   if (command == "--service-uninstall") {
@@ -286,13 +291,13 @@ static int ExitForExistingInstance(
 static int RunApplication(int argc, char* argv[], bool login_launch) {
   // The instance guards are held before any configuration or logger is opened.
   auto path_manager = std::make_unique<crossdesk::PathManager>("CrossDesk");
-  crossdesk::InitLogger(path_manager->GetLogPath().string());
+  crossdesk::InitLogger(path_manager->GetLogPath());
+
+  // The first configuration save runs before the GUI creates its cache.
+  const auto cache_path = path_manager->GetCachePath();
+  path_manager->CreateDirectories(cache_path);
 
 #ifdef _WIN32
-#if CROSSDESK_PORTABLE
-  // The first configuration save runs before the GUI creates its cache.
-  path_manager->CreateDirectories(path_manager->GetCachePath());
-#endif
   crossdesk::get_logger()->info(
       "CrossDesk executable: {}",
       std::filesystem::path(crossdesk::platform::CurrentExecutablePath()).u8string());
@@ -309,8 +314,8 @@ static int RunApplication(int argc, char* argv[], bool login_launch) {
 #endif
 
   // Keep the startup configuration: loading it also repairs invalid settings.
-  auto config = std::make_unique<crossdesk::ConfigCenter>(
-      (path_manager->GetCachePath() / "config.ini").string());
+  auto config =
+      std::make_unique<crossdesk::ConfigCenter>(cache_path / "config.ini");
   bool enable_daemon = config->IsEnableDaemon();
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   if (!config->MigrateAutostart()) {
@@ -352,6 +357,43 @@ static int RunApplication(int argc, char* argv[], bool login_launch) {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef __linux__
+  const bool login_host = HasArgument(argc, argv, "--x11-login");
+  if (login_host && argc != 2) return 2;
+  if (argc == 2 && std::strcmp(argv[1], "--x11-login-eligible") == 0) {
+    crossdesk::PathManager paths("CrossDesk");
+    std::error_code error;
+    return getuid() && crossdesk::platform::InstalledLoginAutostart() &&
+        std::filesystem::is_regular_file(paths.GetCachePath() / "config.ini", error) ? 0 : 1;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--x11-login-profile") == 0) {
+    if (!crossdesk::X11Greeter::AuthorizedPeer(STDIN_FILENO)) return 1;
+    crossdesk::Render render;
+    return render.ServeX11LoginProfile();
+  }
+#endif
+#if CROSSDESK_HAS_DEVICE_CLI
+  if (argc > 1 && std::strncmp(argv[1], "--device-", 9) == 0) {
+#ifdef _WIN32
+    EnsureConsoleForCli();
+#endif
+    return crossdesk::device_cli::Run(argc, argv);
+  }
+#endif
+#ifdef _WIN32
+  if (argc > 1 && std::strcmp(argv[1], "--windows-privacy-display-guard") == 0) {
+    crossdesk::PathManager paths("CrossDesk");
+    crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-display-guard");
+    return crossdesk::RunWindowsPrivacyDisplayGuard(argc, argv);
+  }
+#endif
+#ifdef __APPLE__
+  if (argc == 2 && std::strcmp(argv[1], "--mac-privacy-display-guard") == 0) {
+    crossdesk::PathManager paths("CrossDesk");
+    crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-display-guard");
+    return crossdesk::RunMacPrivacyDisplayGuard();
+  }
+#endif
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   if (argc == 2 && std::strcmp(argv[1], "--autostart-migrate") == 0) {
     crossdesk::PathManager paths("CrossDesk");
@@ -363,7 +405,7 @@ int main(int argc, char* argv[]) {
     std::string reason;
     const auto acquired = client.TryAcquire(crossdesk::platform::InstanceRole::kClient, reason);
     if (acquired == crossdesk::platform::InstanceResult::kError) return 1;
-    crossdesk::InitLogger(paths.GetLogPath().string(), "crossdesk-autostart-cli");
+    crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-autostart-cli");
     return crossdesk::ConfigCenter::MigrateAutostartFromFile(
         config.string(), acquired == crossdesk::platform::InstanceResult::kAlreadyRunning) ? 0 : 1;
   }
@@ -439,25 +481,35 @@ int main(int argc, char* argv[]) {
       CloseHandle(stop);
       return 1;
     }
-    crossdesk::InitLogger(log_directory.string());
+    crossdesk::InitLogger(log_directory);
+    crossdesk::UnattendedPower power(wide_name);
     crossdesk::Render render;
-    // Older registered services do not provide a progress event.
-    HANDLE heartbeat = OpenEventW(EVENT_MODIFY_STATE, FALSE,
-                                  (wide_name + L".heartbeat").c_str());
-    const int result = render.RunUnattended(stop, heartbeat);
-    if (heartbeat) CloseHandle(heartbeat);
+    const int result = render.RunUnattended(stop, power);
     CloseHandle(stop);
     return result;
   }
   // Installer maintenance must not start the GUI or the process supervisor.
+  if (argc == 2 && (std::strcmp(argv[1], "--install-display-driver") == 0 ||
+                    std::strcmp(argv[1], "--install-audio-driver") == 0)) {
+    if (!crossdesk::IsAdministratorProcess()) return ERROR_ELEVATION_REQUIRED;
+    crossdesk::PathManager paths("CrossDesk");
+    crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-driver-setup");
+    if (std::strcmp(argv[1], "--install-audio-driver") == 0)
+      return static_cast<int>(crossdesk::InstallVbCableDriver());
+    std::string error;
+    const auto result = crossdesk::InstallUsbmmiddDriver(crossdesk::LocateUsbmmiddPackage(), &error);
+    if (!error.empty()) crossdesk::get_logger()->warn("Virtual display driver setup: {}", error);
+    return static_cast<int>(result);
+  }
   if (argc == 2 && (std::strcmp(argv[1], "--autostart-migrate") == 0 ||
                     std::strcmp(argv[1], "--autostart-uninstall") == 0)) {
     crossdesk::PathManager paths("CrossDesk");
-    crossdesk::InitLogger(paths.GetLogPath().string(),
+    crossdesk::InitLogger(paths.GetLogPath(),
                           "crossdesk-autostart-cli");
+    std::string migration_error;
     const bool success =
         std::strcmp(argv[1], "--autostart-migrate") == 0
-            ? crossdesk::MigrateServiceAutostart(false)
+            ? crossdesk::MigrateServiceAutostart(false, migration_error)
             : crossdesk::platform::RemoveInstalledAutostart("CrossDesk");
     return success ? 0 : 1;
   }
@@ -467,6 +519,13 @@ int main(int argc, char* argv[]) {
   }
   if (argc > 1 && IsServiceCliCommand(argv[1])) {
     EnsureConsoleForCli();
+    if (std::strcmp(argv[1], "--service-install") == 0) {
+      return crossdesk::RunServiceInstallCommand(GetSiblingServiceExecutablePath().wstring());
+    }
+    const bool purge_local_data = std::strcmp(argv[1], "--purge-local-data") == 0;
+    if (purge_local_data || std::strcmp(argv[1], "--purge-unattended-profile") == 0) {
+      return crossdesk::RunServicePurgeCommand(purge_local_data);
+    }
     crossdesk::platform::SingleInstanceGuard cli_instance;
     // Unattended changes acquire this lease in the shared GUI/CLI entry point.
     const bool unattended_change = std::strcmp(argv[1], "--unattended-enable") == 0 ||
@@ -475,11 +534,17 @@ int main(int argc, char* argv[]) {
         AcquireInstance(cli_instance, crossdesk::platform::InstanceRole::kServiceCli) !=
             crossdesk::platform::InstanceResult::kAcquired) return 1;
     crossdesk::PathManager paths("CrossDesk");
-    crossdesk::InitLogger(paths.GetLogPath().string(), "crossdesk-service-cli");
+    crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-service-cli");
     return HandleServiceCliCommand(argv[1]);
   }
 #endif
 
+#ifdef __linux__
+  // Wait before taking the per-user lease so the administrator can provision
+  // the login identity with the ordinary device CLI while a desktop is active.
+  crossdesk::X11Greeter greeter;
+  if (login_host && !greeter.Wait()) return 1;
+#endif
   using crossdesk::platform::InstanceResult;
 #if CROSSDESK_HAS_UPDATER
   // Installer CLI commands above stay available during maintenance. Ordinary
@@ -507,6 +572,10 @@ int main(int argc, char* argv[]) {
     return ExitForExistingInstance(result, !child && !login_launch);
 
 #ifdef __linux__
+  if (login_host) {
+    crossdesk::Render render;
+    return render.RunX11Login(greeter);
+  }
   const int exit_code = crossdesk::RunWithLinuxDisplay(
       argc, argv, [&] { return RunApplication(argc, argv, login_launch); }, [&] {
         crossdesk::PathManager paths("CrossDesk");
@@ -520,6 +589,26 @@ int main(int argc, char* argv[]) {
           "; " + console.Text("console_log_file") + ": " + console.diagnostic_path());
   }
   return exit_code;
+#elif defined(_WIN32)
+  try {
+    return RunApplication(argc, argv, login_launch);
+  } catch (const std::exception& error) {
+    crossdesk::platform::WindowsRuntimeDaemon::Instance().Shutdown(false);
+    std::string message = "CrossDesk could not continue.\n\n";
+    message += error.what();
+    if (const auto* system = dynamic_cast<const std::system_error*>(&error)) {
+      message += " (" + std::string(system->code().category().name()) + " " +
+                 std::to_string(system->code().value()) + ")";
+    }
+    try {
+      crossdesk::get_logger()->error("{}", message);
+    } catch (const std::exception&) {
+      // The failure itself may have prevented the file logger from opening.
+      std::cerr << message << '\n';
+    }
+    MessageBoxA(nullptr, message.c_str(), "CrossDesk", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+  }
 #else
   return RunApplication(argc, argv, login_launch);
 #endif
